@@ -2,15 +2,17 @@
 package com.krikbuzz.backend.controller;
 
 import java.util.List;
-import java.util.Map;
 
 import org.springframework.http.HttpStatus;
-import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import com.krikbuzz.backend.dto.OverPredictionRequest;
 import com.krikbuzz.backend.dto.OverPredictionResponse;
 import com.krikbuzz.backend.dto.LeaderboardResponse;
+import com.krikbuzz.backend.entity.Match;
+import com.krikbuzz.backend.entity.User;
+import com.krikbuzz.backend.service.CurrentUserService;
+import com.krikbuzz.backend.service.MatchService;
 import com.krikbuzz.backend.service.OverPredictionService;
 
 @RestController
@@ -18,55 +20,51 @@ import com.krikbuzz.backend.service.OverPredictionService;
 public class OverPredictionController {
 
     private final OverPredictionService predictionService;
+    private final MatchService matchService;
+    private final CurrentUserService currentUserService;
 
-    public OverPredictionController(OverPredictionService predictionService) {
+    public OverPredictionController(
+            OverPredictionService predictionService,
+            MatchService matchService,
+            CurrentUserService currentUserService) {
         this.predictionService = predictionService;
+        this.matchService = matchService;
+        this.currentUserService = currentUserService;
     }
 
     @PostMapping("/predictions")
+    @ResponseStatus(HttpStatus.CREATED)
     public OverPredictionResponse createPrediction(
-            @PathVariable Long matchId,
-            @RequestBody OverPredictionRequest request,
-            @RequestHeader("X-Guest-Token") String guestToken) {
+            @PathVariable String matchId,
+            @RequestBody(required = false) OverPredictionRequest request) {
 
+        if (request == null) {
+            throw new IllegalArgumentException("Prediction details are required");
+        }
+
+        User user = currentUserService.requireCurrentUser();
+        Match match = matchService.resolveMatch(matchId);
         return predictionService.createPrediction(
-                matchId,
+                match.getId(),
                 request.getInnings(),
                 request.getOver(),
                 request.getBucket(),
-                guestToken);
+                user);
     }
 
     @GetMapping("/predictions")
     public List<OverPredictionResponse> getPredictions(
-            @PathVariable Long matchId) {
+            @PathVariable String matchId) {
 
-        return predictionService.getPredictions(matchId);
+        Match match = matchService.resolveMatch(matchId);
+        return predictionService.getPredictions(match.getId());
     }
 
     @GetMapping("/leaderboard")
     public List<LeaderboardResponse> getLeaderboard(
-            @PathVariable Long matchId) {
+            @PathVariable String matchId) {
 
-        return predictionService.getLeaderboard(matchId);
-    }
-
-    @ExceptionHandler(IllegalArgumentException.class)
-    public ResponseEntity<Map<String, String>> handleIllegalArgument(
-            IllegalArgumentException exception) {
-
-        String message = exception.getMessage();
-
-        boolean duplicate = message != null
-                && message.toLowerCase().contains("already predicted");
-
-        HttpStatus status = duplicate
-                ? HttpStatus.CONFLICT
-                : HttpStatus.BAD_REQUEST;
-
-        return ResponseEntity.status(status)
-                .body(Map.of(
-                        "error",
-                        message == null ? "Invalid request" : message));
+        Match match = matchService.resolveMatch(matchId);
+        return predictionService.getLeaderboard(match.getId());
     }
 }

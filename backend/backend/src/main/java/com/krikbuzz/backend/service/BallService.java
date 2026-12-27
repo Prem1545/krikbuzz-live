@@ -1,40 +1,57 @@
-
 package com.krikbuzz.backend.service;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import com.krikbuzz.backend.dto.MatchScore;
 import com.krikbuzz.backend.entity.Ball;
+import com.krikbuzz.backend.entity.Match;
 import com.krikbuzz.backend.repository.BallRepository;
+import com.krikbuzz.backend.repository.MatchRepository;
 
 @Service
 public class BallService {
 
     private final BallRepository ballRepository;
+    private final MatchRepository matchRepository;
 
-    public BallService(BallRepository ballRepository) {
+    public BallService(
+            BallRepository ballRepository,
+            MatchRepository matchRepository) {
         this.ballRepository = ballRepository;
+        this.matchRepository = matchRepository;
     }
 
     @Transactional(readOnly = true)
     public MatchScore getMatchScore(Long matchId) {
+        Match match = matchRepository.findById(matchId)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Match not found."));
 
         List<Ball> balls =
-                ballRepository.findByMatch_IdOrderByEventSequenceAsc(
-                        matchId);
+                ballRepository.findCycleBalls(matchId, match.effectiveCycle());
 
-        return getMatchScore(balls);
+        return getMatchScore(match, balls);
     }
 
     public MatchScore getMatchScore(List<Ball> balls) {
+        return getMatchScore(null, balls);
+    }
+
+    public MatchScore getMatchScore(Match match, List<Ball> balls) {
+
+        String matchStatus = match != null ? match.getStatus() : null;
+        String inningsSummary = match != null ? match.getInningsSummary() : null;
 
         if (balls.isEmpty()) {
-            return new MatchScore(1, 0, 0, 0, 0, 0, 0);
+            return new MatchScore(1, 0, 0, 0, 0, 0, 0, matchStatus, null, inningsSummary);
         }
 
         int currentInnings = balls.get(balls.size() - 1)
@@ -80,6 +97,14 @@ public class BallService {
             }
         }
 
+        String matchResult = resolveMatchResult(
+                match,
+                currentInnings,
+                totalRuns,
+                wickets,
+                firstInningsRuns
+        );
+
         return new MatchScore(
                 currentInnings,
                 totalRuns,
@@ -87,8 +112,39 @@ public class BallService {
                 legalBalls,
                 firstInningsRuns,
                 firstInningsWickets,
-                firstInningsLegalBalls
+                firstInningsLegalBalls,
+                matchStatus,
+                matchResult,
+                inningsSummary
         );
+    }
+
+    private String resolveMatchResult(
+            Match match,
+            int currentInnings,
+            int secondInningsRuns,
+            int secondInningsWickets,
+            int firstInningsRuns) {
+
+        if (match == null
+                || !"COMPLETED".equalsIgnoreCase(match.getStatus())
+                || currentInnings != 2) {
+            return null;
+        }
+
+        String teamA = match.getTeamA() != null ? match.getTeamA() : "Team A";
+        String teamB = match.getTeamB() != null ? match.getTeamB() : "Team B";
+        int target = firstInningsRuns + 1;
+
+        if (secondInningsRuns >= target) {
+            return teamB + " won by " + Math.max(1, 10 - secondInningsWickets) + " wickets";
+        }
+
+        if (secondInningsRuns == firstInningsRuns) {
+            return "Match tied";
+        }
+
+        return teamA + " won by " + (firstInningsRuns - secondInningsRuns) + " runs";
     }
 
     @Transactional(readOnly = true)

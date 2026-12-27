@@ -1,16 +1,21 @@
-
 package com.krikbuzz.backend.service;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Random;
+import java.util.concurrent.locks.ReentrantLock;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
+import com.krikbuzz.backend.dto.MatchScore;
 import com.krikbuzz.backend.entity.Ball;
 import com.krikbuzz.backend.entity.Match;
 import com.krikbuzz.backend.repository.BallRepository;
@@ -19,52 +24,89 @@ import com.krikbuzz.backend.repository.MatchRepository;
 @Component
 public class DemoMatchSimulator {
 
-    private static final int RESULT_DISPLAY_SECONDS = 30;
+    private static final Logger logger =
+            LoggerFactory.getLogger(DemoMatchSimulator.class);
+
+    private static final List<String> TEAM_A_BATTERS = List.of(
+            "Rohit Sharma", "Shubman Gill", "Virat Kohli", "Suryakumar Yadav",
+            "Rishabh Pant", "Hardik Pandya", "Ravindra Jadeja", "Axar Patel",
+            "Kuldeep Yadav", "Arshdeep Singh", "Jasprit Bumrah"
+    );
+
+    private static final List<String> TEAM_A_BOWLERS = List.of(
+            "Jasprit Bumrah", "Arshdeep Singh", "Hardik Pandya",
+            "Kuldeep Yadav", "Ravindra Jadeja"
+    );
+
+    private static final List<String> TEAM_B_BATTERS = List.of(
+            "Travis Head", "Mitchell Marsh", "Steve Smith", "Josh Inglis",
+            "Glenn Maxwell", "Marcus Stoinis", "Tim David", "Pat Cummins",
+            "Mitchell Starc", "Adam Zampa", "Josh Hazlewood"
+    );
+
+    private static final List<String> TEAM_B_BOWLERS = List.of(
+            "Mitchell Starc", "Josh Hazlewood", "Pat Cummins",
+            "Adam Zampa", "Glenn Maxwell"
+    );
 
     private final MatchRepository matchRepository;
     private final BallRepository ballRepository;
+    private final BallService ballService;
     private final LiveMatchBroadcaster broadcaster;
     private final PredictionService predictionService;
     private final OverPredictionService overPredictionService;
     private final GeminiCommentaryService geminiCommentaryService;
+    private final MatchLockRegistry matchLockRegistry;
+    private final TransactionTemplate transactionTemplate;
 
     private final Random random = new Random();
 
     public DemoMatchSimulator(
             MatchRepository matchRepository,
             BallRepository ballRepository,
+            BallService ballService,
             LiveMatchBroadcaster broadcaster,
             PredictionService predictionService,
             OverPredictionService overPredictionService,
-            GeminiCommentaryService geminiCommentaryService) {
+            GeminiCommentaryService geminiCommentaryService,
+            MatchLockRegistry matchLockRegistry,
+            PlatformTransactionManager transactionManager) {
 
         this.matchRepository = matchRepository;
         this.ballRepository = ballRepository;
+        this.ballService = ballService;
         this.broadcaster = broadcaster;
         this.predictionService = predictionService;
         this.overPredictionService = overPredictionService;
         this.geminiCommentaryService = geminiCommentaryService;
+        this.matchLockRegistry = matchLockRegistry;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
-    // Automatic simulation: one delivery every three seconds.
-    @Scheduled(fixedRate = 3000)
-    @Transactional
-    public synchronized void simulateDelivery() {
-
-        Match match = matchRepository.findBySlug("demo")
-                .orElse(null);
-
+    // Automatic simulation: at least one delivery every 3 seconds.
+    @Scheduled(fixedRate = 2800)
+    public void simulateDelivery() {
+        Match match = matchRepository.findBySlug("demo").orElse(null);
         if (match == null) {
             return;
         }
-
-        simulateDeliveryForMatch(match);
+        simulateDelivery(match.getId());
     }
 
-    // Manual simulation: triggered by the ADMIN endpoint.
-    @Transactional
-    public synchronized boolean simulateDelivery(Long matchId) {
+    // Manual simulation: triggered by the ADMIN endpoint or scheduler.
+    public boolean simulateDelivery(Long matchId) {
+        ReentrantLock lock = matchLockRegistry.lockFor(matchId);
+        lock.lock();
+        try {
+            Boolean result = transactionTemplate.execute(
+                    status -> simulateDeliveryInTransaction(matchId));
+            return Boolean.TRUE.equals(result);
+        } finally {
+            lock.unlock();
+        }
+    }
 
+    private boolean simulateDeliveryInTransaction(Long matchId) {
         Match match = matchRepository.findById(matchId)
                 .orElseThrow(() ->
                         new IllegalArgumentException("Match not found"));
@@ -74,46 +116,23 @@ public class DemoMatchSimulator {
                     "Manual simulation is available only for the demo match");
         }
 
-        return simulateDeliveryForMatch(match);
-    }
-
-    private boolean simulateDeliveryForMatch(Match match) {
-
-        List<Ball> previousBalls =
-                ballRepository.findByMatch_IdOrderByEventSequenceAsc(
-                        match.getId());
-
-        // Keep the completed match visible for 30 seconds.
+        // Loop seamlessly to a fresh match cycle without stopping deliveries
+        // and without deleting historical deliveries or resetting sequence numbers.
         if ("COMPLETED".equalsIgnoreCase(match.getStatus())) {
-
-            if (match.getCompletedAt() == null) {
-                match.setCompletedAt(LocalDateTime.now());
-                matchRepository.save(match);
-                return false;
-            }
-
-            LocalDateTime resetTime =
-                    match.getCompletedAt()
-                            .plusSeconds(RESULT_DISPLAY_SECONDS);
-
-            if (LocalDateTime.now().isBefore(resetTime)) {
-                return false;
-            }
-
-            // Start a fresh demo after the result display period.
             predictionService.clearMatchPredictions(match.getId());
             overPredictionService.clearMatchPredictions(match.getId());
 
-            ballRepository.deleteAll(previousBalls);
-
+            match.setCurrentCycle(match.effectiveCycle() + 1);
             match.setStatus("LIVE");
             match.setScoringCompleted(false);
             match.setCompletedAt(null);
-
+            match.setInningsSummary(null);
             matchRepository.save(match);
-
-            previousBalls = List.of();
         }
+
+        int cycle = match.effectiveCycle();
+        List<Ball> previousBalls =
+                ballRepository.findCycleBalls(match.getId(), cycle);
 
         int innings = previousBalls.isEmpty()
                 ? 1
@@ -126,7 +145,6 @@ public class DemoMatchSimulator {
         int currentInningsRuns = 0;
 
         for (Ball previousBall : previousBalls) {
-
             int deliveryRuns = value(previousBall.getRuns())
                     + value(previousBall.getExtras());
 
@@ -135,81 +153,142 @@ public class DemoMatchSimulator {
             }
 
             if (previousBall.getInningsNumber() == innings) {
-
                 currentInningsRuns += deliveryRuns;
-
                 if (previousBall.isLegalDelivery()) {
                     legalBalls++;
                 }
-
                 if (previousBall.isWicket()) {
                     wickets++;
                 }
             }
         }
 
-        if (innings == 1 &&
-                (legalBalls >= 120 || wickets >= 10)) {
-
+        if (innings == 1 && (legalBalls >= 120 || wickets >= 10)) {
             innings = 2;
             legalBalls = 0;
             wickets = 0;
             currentInningsRuns = 0;
         }
 
-        if (innings == 2 &&
-                (legalBalls >= 120
+        if (innings == 2
+                && (legalBalls >= 120
                 || wickets >= 10
                 || currentInningsRuns > firstInningsRuns)) {
-
             completeMatch(match);
             predictionService.scoreCompletedMatch(match);
 
-            return false;
+            // Start fresh cycle immediately so no delivery tick is skipped.
+            predictionService.clearMatchPredictions(match.getId());
+            overPredictionService.clearMatchPredictions(match.getId());
+            match.setCurrentCycle(match.effectiveCycle() + 1);
+            match.setStatus("LIVE");
+            match.setScoringCompleted(false);
+            match.setCompletedAt(null);
+            match.setInningsSummary(null);
+            matchRepository.save(match);
+
+            cycle = match.effectiveCycle();
+            previousBalls = List.of();
+            innings = 1;
+            legalBalls = 0;
+            wickets = 0;
+            firstInningsRuns = 0;
+            currentInningsRuns = 0;
         }
+
+        long dbMaxSeq = ballRepository.findMaxEventSequence(match.getId());
+        long trackedLastSeq = match.getLastEventSequence() == null
+                ? 0L
+                : match.getLastEventSequence();
+        long nextSeq = Math.max(dbMaxSeq, trackedLastSeq) + 1L;
+
+        String[] activePair = resolveCurrentBatterAndBowler(
+                previousBalls, innings, legalBalls / 6);
 
         Ball ball = createDelivery(
                 match,
+                cycle,
                 innings,
                 legalBalls,
-                previousBalls.size() + 1L
+                nextSeq,
+                activePair[0],
+                activePair[1]
         );
 
         ballRepository.saveAndFlush(ball);
 
-        int updatedLegalBalls = legalBalls
-                + (ball.isLegalDelivery() ? 1 : 0);
+        match.setLastEventSequence(nextSeq);
 
+        int updatedLegalBalls = legalBalls + (ball.isLegalDelivery() ? 1 : 0);
         int updatedRuns = currentInningsRuns
                 + value(ball.getRuns())
                 + value(ball.getExtras());
+        int updatedWickets = wickets + (ball.isWicket() ? 1 : 0);
 
-        int updatedWickets = wickets
-                + (ball.isWicket() ? 1 : 0);
+        List<Ball> updatedCycleBalls = new ArrayList<>(previousBalls.size() + 1);
+        updatedCycleBalls.addAll(previousBalls);
+        updatedCycleBalls.add(ball);
 
-        if (innings == 2 &&
-                (updatedRuns > firstInningsRuns
+        boolean firstInningsJustEnded =
+                innings == 1 && (updatedLegalBalls >= 120 || updatedWickets >= 10);
+        boolean secondInningsJustEnded =
+                innings == 2
+                && (updatedRuns > firstInningsRuns
                 || updatedLegalBalls >= 120
-                || updatedWickets >= 10)) {
+                || updatedWickets >= 10);
 
-            completeMatch(match);
-            predictionService.scoreCompletedMatch(match);
+        if (firstInningsJustEnded) {
+            List<Ball> inn1Balls = updatedCycleBalls.stream()
+                    .filter(b -> Integer.valueOf(1).equals(b.getInningsNumber()))
+                    .toList();
+            match.setInningsSummary(
+                    geminiCommentaryService.buildDeterministicInningsSummary(
+                            match, 1, inn1Balls));
         }
 
-        // Score predictions when the over or innings is complete.
-        overPredictionService.scoreCompletedOver(match, ball);
+        if (secondInningsJustEnded) {
+            List<Ball> inn2Balls = updatedCycleBalls.stream()
+                    .filter(b -> Integer.valueOf(2).equals(b.getInningsNumber()))
+                    .toList();
+            match.setInningsSummary(
+                    geminiCommentaryService.buildDeterministicInningsSummary(
+                            match, 2, inn2Balls));
+            completeMatch(match);
+            predictionService.scoreCompletedMatch(match);
+        } else {
+            matchRepository.save(match);
+        }
 
-        // Broadcast the delivery immediately.
-        broadcaster.broadcast(match, ball);
+        MatchScore score = ballService.getMatchScore(match, updatedCycleBalls);
 
-        // Generate AI commentary asynchronously after commit.
+        // Score over predictions using already-loaded cycle balls.
+        overPredictionService.scoreCompletedOver(match, ball, updatedCycleBalls);
+
+        // Broadcast the delivery immediately (native /ws afterCommit + STOMP).
+        broadcaster.broadcastBall(match, ball, score);
+
+        // Generate AI commentary & optional AI innings summary asynchronously after commit.
         Long ballId = ball.getId();
+        Long mId = match.getId();
+        int finalInnings = innings;
+        int finalCycle = cycle;
+        boolean summarize = firstInningsJustEnded || secondInningsJustEnded;
 
         TransactionSynchronizationManager.registerSynchronization(
                 new TransactionSynchronization() {
                     @Override
                     public void afterCommit() {
-                        geminiCommentaryService.generateCommentary(ballId);
+                        try {
+                            geminiCommentaryService.generateCommentary(ballId);
+                            if (summarize) {
+                                geminiCommentaryService.generateInningsSummary(
+                                        mId, finalInnings, finalCycle);
+                            }
+                        } catch (Exception ex) {
+                            logger.warn(
+                                    "Could not schedule AI task for ball {}: {}",
+                                    ballId, ex.getMessage());
+                        }
                     }
                 }
         );
@@ -217,34 +296,75 @@ public class DemoMatchSimulator {
         return true;
     }
 
-    private void completeMatch(Match match) {
+    private String[] resolveCurrentBatterAndBowler(
+            List<Ball> previousBalls,
+            int innings,
+            int overNumber) {
 
+        List<String> batters = innings == 1 ? TEAM_A_BATTERS : TEAM_B_BATTERS;
+        List<String> bowlers = innings == 1 ? TEAM_B_BOWLERS : TEAM_A_BOWLERS;
+
+        int strikerIdx = 0;
+        int nonStrikerIdx = 1;
+        int nextBatterIdx = 2;
+        int legalCount = 0;
+
+        for (Ball prev : previousBalls) {
+            if (!Integer.valueOf(innings).equals(prev.getInningsNumber())) {
+                continue;
+            }
+            if (prev.isWicket()) {
+                strikerIdx = Math.min(nextBatterIdx, batters.size() - 1);
+                if (nextBatterIdx < batters.size() - 1) {
+                    nextBatterIdx++;
+                }
+            } else if (value(prev.getRuns()) % 2 == 1) {
+                int tmp = strikerIdx;
+                strikerIdx = nonStrikerIdx;
+                nonStrikerIdx = tmp;
+            }
+            if (prev.isLegalDelivery()) {
+                legalCount++;
+                if (legalCount % 6 == 0) {
+                    int tmp = strikerIdx;
+                    strikerIdx = nonStrikerIdx;
+                    nonStrikerIdx = tmp;
+                }
+            }
+        }
+
+        String batter = batters.get(strikerIdx);
+        String bowler = bowlers.get(overNumber % bowlers.size());
+        return new String[] { batter, bowler };
+    }
+
+    private void completeMatch(Match match) {
         match.setStatus("COMPLETED");
         match.setCompletedAt(LocalDateTime.now());
-
         matchRepository.save(match);
     }
 
     private Ball createDelivery(
             Match match,
+            int cycle,
             int innings,
             int legalBalls,
-            long eventSequence) {
+            long eventSequence,
+            String batter,
+            String bowler) {
 
         Ball ball = new Ball();
 
         ball.setMatch(match);
+        ball.setMatchCycle(cycle);
         ball.setInningsNumber(innings);
         ball.setEventSequence(eventSequence);
 
         ball.setOverNumber(legalBalls / 6);
         ball.setBallNumber((legalBalls % 6) + 1);
 
-        ball.setBatter(
-                innings == 1 ? "Indian Batter" : "Australian Batter");
-
-        ball.setBowler(
-                innings == 1 ? "Australian Bowler" : "Indian Bowler");
+        ball.setBatter(batter);
+        ball.setBowler(bowler);
 
         int chance = random.nextInt(100);
 
@@ -296,42 +416,43 @@ public class DemoMatchSimulator {
         ball.setWicketType(wicketType);
 
         ball.setCommentary(
-                createCommentary(runs, extras, wicket, extraType));
+                createCommentary(batter, bowler, runs, wicket, extraType));
 
         return ball;
     }
 
     private String createCommentary(
+            String batter,
+            String bowler,
             int runs,
-            int extras,
             boolean wicket,
             String extraType) {
 
         if (wicket) {
-            return "OUT! The batter has been dismissed!";
+            return "OUT! " + bowler + " dismisses " + batter + "!";
         }
 
         if ("WIDE".equals(extraType)) {
-            return "Wide! One extra run.";
+            return "Wide from " + bowler + "! One extra run.";
         }
 
         if ("NO_BALL".equals(extraType)) {
-            return "No ball! One extra run.";
+            return "No ball by " + bowler + "! One extra run.";
         }
 
         if (runs == 0) {
-            return "Dot ball. Excellent bowling!";
+            return "Dot ball by " + bowler + " to " + batter + ".";
         }
 
         if (runs == 4) {
-            return "FOUR! Beautiful boundary!";
+            return "FOUR! " + batter + " creams " + bowler + " to the boundary!";
         }
 
         if (runs == 6) {
-            return "SIX! Massive hit over the boundary!";
+            return "SIX! " + batter + " launches " + bowler + " over the ropes!";
         }
 
-        return runs + (runs == 1 ? " run taken." : " runs taken.");
+        return batter + " takes " + runs + (runs == 1 ? " run." : " runs.");
     }
 
     private int value(Integer number) {

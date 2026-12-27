@@ -29,9 +29,47 @@ public class LiveMatchBroadcaster {
         this.liveWebSocketHub = liveWebSocketHub;
     }
 
-    public void broadcast(Match match, Ball ball) {
+    public void broadcastBall(Match match, Ball ball, MatchScore score) {
+        Map<String, Object> update = buildStompUpdate(match, ball, score);
 
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                        @Override
+                        public void afterCommit() {
+                            messagingTemplate.convertAndSend(
+                                    "/topic/matches/" + match.getSlug(),
+                                    (Object) update
+                            );
+                            liveWebSocketHub.broadcast(match, ball, score);
+                        }
+                    }
+            );
+        } else {
+            messagingTemplate.convertAndSend(
+                    "/topic/matches/" + match.getSlug(),
+                    (Object) update
+            );
+            liveWebSocketHub.broadcast(match, ball, score);
+        }
+    }
+
+    // Updates STOMP UI clients with async AI commentary without emitting
+    // duplicate "ball" events on the native /ws stream.
+    public void broadcastCommentaryUpdate(Match match, Ball ball) {
         MatchScore score = ballService.getMatchScore(match.getId());
+        Map<String, Object> update = buildStompUpdate(match, ball, score);
+
+        messagingTemplate.convertAndSend(
+                "/topic/matches/" + match.getSlug(),
+                (Object) update
+        );
+    }
+
+    private Map<String, Object> buildStompUpdate(
+            Match match,
+            Ball ball,
+            MatchScore score) {
 
         Map<String, Object> update = new HashMap<>();
 
@@ -54,6 +92,8 @@ public class LiveMatchBroadcaster {
         update.put("requiredRunRate", score.getRequiredRunRate());
 
         update.put("matchStatus", match.getStatus());
+        update.put("matchResult", score.getMatchResult());
+        update.put("inningsSummary", score.getInningsSummary());
 
         update.put("eventSequence", ball.getEventSequence());
         update.put("overNumber", ball.getOverNumber());
@@ -68,26 +108,6 @@ public class LiveMatchBroadcaster {
         update.put("legalDelivery", ball.isLegalDelivery());
         update.put("commentary", ball.getCommentary());
 
-        // Keep the existing React STOMP updates working.
-        messagingTemplate.convertAndSend(
-                "/topic/matches/" + match.getSlug(),
-                (Object) update
-        );
-
-        // Send native WebSocket event only after the delivery is committed.
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-
-            TransactionSynchronizationManager.registerSynchronization(
-                    new TransactionSynchronization() {
-                        @Override
-                        public void afterCommit() {
-                            liveWebSocketHub.broadcast(ball);
-                        }
-                    }
-            );
-
-        } else {
-            liveWebSocketHub.broadcast(ball);
-        }
+        return update;
     }
 }

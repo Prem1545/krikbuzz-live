@@ -28,6 +28,15 @@ public class Match {
     @Column
     private LocalDateTime completedAt;
 
+    @Column
+    private Integer currentCycle = 1;
+
+    @Column
+    private Long lastEventSequence;
+
+    @Column(length = 1200)
+    private String inningsSummary;
+
     public Long getId() {
         return id;
     }
@@ -98,5 +107,33 @@ public class Match {
 
     public void setCompletedAt(LocalDateTime completedAt) {
         this.completedAt = completedAt;
+    }
+
+    public Integer getCurrentCycle() {
+        return currentCycle;
+    }
+
+    public void setCurrentCycle(Integer currentCycle) {
+        this.currentCycle = currentCycle;
+    }
+
+    public int effectiveCycle() {
+        return currentCycle == null || currentCycle < 1 ? 1 : currentCycle;
+    }
+
+    public Long getLastEventSequence() {
+        return lastEventSequence;
+    }
+
+    public void setLastEventSequence(Long lastEventSequence) {
+        this.lastEventSequence = lastEventSequence;
+    }
+
+    public String getInningsSummary() {
+        return inningsSummary;
+    }
+
+    public void setInningsSummary(String inningsSummary) {
+        this.inningsSummary = inningsSummary;
     }
 }

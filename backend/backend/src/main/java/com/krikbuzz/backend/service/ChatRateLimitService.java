@@ -43,6 +43,15 @@ public class ChatRateLimitService {
             return timestamps;
         });
 
+        if (userMessages.size() > 1000) {
+            userMessages.entrySet().removeIf(entry -> {
+                Deque<Long> q = entry.getValue();
+                synchronized (q) {
+                    return q.isEmpty() || (now - q.peekLast() >= WINDOW_MILLIS);
+                }
+            });
+        }
+
         if (!allowed.get()) {
             throw new ResponseStatusException(
                     HttpStatus.TOO_MANY_REQUESTS,

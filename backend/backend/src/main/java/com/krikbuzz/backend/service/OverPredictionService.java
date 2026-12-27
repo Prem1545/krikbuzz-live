@@ -1,65 +1,98 @@
 package com.krikbuzz.backend.service;
 
 import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
+import java.util.concurrent.locks.ReentrantLock;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
 
 import com.krikbuzz.backend.dto.LeaderboardResponse;
 import com.krikbuzz.backend.dto.OverPredictionResponse;
 import com.krikbuzz.backend.entity.Ball;
+import com.krikbuzz.backend.entity.FanMatchScore;
 import com.krikbuzz.backend.entity.Match;
 import com.krikbuzz.backend.entity.OverPrediction;
 import com.krikbuzz.backend.entity.User;
 import com.krikbuzz.backend.repository.BallRepository;
+import com.krikbuzz.backend.repository.FanMatchScoreRepository;
 import com.krikbuzz.backend.repository.MatchRepository;
 import com.krikbuzz.backend.repository.OverPredictionRepository;
+import com.krikbuzz.backend.repository.UserRepository;
 
 @Service
 public class OverPredictionService {
 
+    private static final int MAX_OVERS_PER_INNINGS = 20;
+
     private final OverPredictionRepository predictionRepository;
     private final MatchRepository matchRepository;
     private final BallRepository ballRepository;
-    private final GuestIdentityService guestIdentityService;
+    private final UserRepository userRepository;
+    private final FanMatchScoreRepository fanMatchScoreRepository;
+    private final MatchLockRegistry matchLockRegistry;
+    private final TransactionTemplate transactionTemplate;
 
     public OverPredictionService(
             OverPredictionRepository predictionRepository,
             MatchRepository matchRepository,
             BallRepository ballRepository,
-            GuestIdentityService guestIdentityService) {
+            UserRepository userRepository,
+            FanMatchScoreRepository fanMatchScoreRepository,
+            MatchLockRegistry matchLockRegistry,
+            PlatformTransactionManager transactionManager) {
 
         this.predictionRepository = predictionRepository;
         this.matchRepository = matchRepository;
         this.ballRepository = ballRepository;
-        this.guestIdentityService = guestIdentityService;
+        this.userRepository = userRepository;
+        this.fanMatchScoreRepository = fanMatchScoreRepository;
+        this.matchLockRegistry = matchLockRegistry;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
-    @Transactional
     public OverPredictionResponse createPrediction(
             Long matchId,
             Integer innings,
             Integer over,
             String bucket,
-            String guestToken) {
+            User user) {
 
         if (innings == null || over == null
-                || innings < 1 || over < 0) {
+                || innings < 1 || innings > 2
+                || over < 0 || over >= MAX_OVERS_PER_INNINGS) {
             throw new IllegalArgumentException(
                     "Invalid innings or over");
         }
 
         String selectedBucket = normalizeBucket(bucket);
 
-        User user = guestIdentityService.getGuestByToken(guestToken);
+        ReentrantLock lock = matchLockRegistry.lockFor(matchId);
+        lock.lock();
+        try {
+            return transactionTemplate.execute(status ->
+                    createPredictionInTransaction(
+                            matchId, innings, over, selectedBucket, user));
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private OverPredictionResponse createPredictionInTransaction(
+            Long matchId,
+            Integer innings,
+            Integer over,
+            String selectedBucket,
+            User user) {
 
         Match match = matchRepository.findById(matchId)
-                .orElseThrow(() ->
-                        new IllegalArgumentException("Match not found"));
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Match not found."));
 
         if (!"LIVE".equalsIgnoreCase(match.getStatus())) {
             throw new IllegalArgumentException(
@@ -77,7 +110,7 @@ public class OverPredictionService {
         }
 
         List<Ball> balls =
-                ballRepository.findByMatch_IdOrderByEventSequenceAsc(matchId);
+                ballRepository.findCycleBalls(matchId, match.effectiveCycle());
 
         int[] target = getOpenOver(balls);
 
@@ -99,8 +132,17 @@ public class OverPredictionService {
         prediction.setOverNumber(over);
         prediction.setBucket(selectedBucket);
 
-        OverPrediction saved =
-                predictionRepository.save(prediction);
+        OverPrediction saved = predictionRepository.save(prediction);
+
+        // Ensure participant exists on the persistent match leaderboard.
+        fanMatchScoreRepository.findByMatch_IdAndUser_Id(matchId, user.getId())
+                .orElseGet(() -> {
+                    FanMatchScore entry = new FanMatchScore();
+                    entry.setMatch(match);
+                    entry.setUser(user);
+                    entry.setPoints(0);
+                    return fanMatchScoreRepository.save(entry);
+                });
 
         return toResponse(saved);
     }
@@ -125,16 +167,17 @@ public class OverPredictionService {
     }
 
     /*
-     * Backend over numbers are zero-based.
+     * Backend over numbers are zero-based (0..19).
      *
      * Prediction window:
-     * - Before the first delivery, Over 1 is open.
-     * - While an over is in progress, the NEXT over is open.
-     * - As soon as the first delivery of an over is recorded,
-     *   predictions for that over are locked.
-     * - At the start of the second innings, Over 1 is open.
+     * - Before the first delivery, Innings 1 Over 0 is open.
+     * - While an over (<19) is in progress, the NEXT over in that innings is open.
+     * - While the 20th over (over 19) of Innings 1 is in progress or Innings 1
+     *   has ended, Innings 2 Over 0 is open.
+     * - Once the 20th over (over 19) of Innings 2 starts or Innings 2 ends,
+     *   predictions are closed.
      */
-    private int[] getOpenOver(List<Ball> balls) {
+    int[] getOpenOver(List<Ball> balls) {
 
         if (balls.isEmpty()) {
             return new int[] {1, 0};
@@ -149,15 +192,12 @@ public class OverPredictionService {
         int wicketsInInnings = 0;
 
         for (Ball ball : balls) {
-
             if (ball.getInningsNumber() != innings) {
                 continue;
             }
-
             if (ball.isLegalDelivery()) {
                 legalBallsInInnings++;
             }
-
             if (ball.isWicket()) {
                 wicketsInInnings++;
             }
@@ -167,34 +207,38 @@ public class OverPredictionService {
                 legalBallsInInnings >= 120
                 || wicketsInInnings >= 10;
 
-        if (inningsEnded) {
-
-            if (innings == 1) {
+        if (innings == 1) {
+            if (inningsEnded || latestOver >= MAX_OVERS_PER_INNINGS - 1) {
                 return new int[] {2, 0};
             }
+            return new int[] {1, latestOver + 1};
+        }
 
+        if (inningsEnded || latestOver >= MAX_OVERS_PER_INNINGS - 1) {
             return new int[] {-1, -1};
         }
 
-        // The current over has started, so open the next over.
-        return new int[] {
-                innings,
-                latestOver + 1
-        };
+        return new int[] {2, latestOver + 1};
+    }
+
+    @Transactional
+    public void scoreCompletedOver(Match match, Ball latestBall) {
+        List<Ball> cycleBalls = ballRepository.findCycleBalls(
+                match.getId(), match.effectiveCycle());
+        scoreCompletedOver(match, latestBall, cycleBalls);
     }
 
     /*
-     * Scores predictions when the over or innings is complete.
+     * Scores predictions when the over, innings, or match is complete.
      */
     @Transactional
-    public void scoreCompletedOver(Match match, Ball latestBall) {
+    public void scoreCompletedOver(
+            Match match,
+            Ball latestBall,
+            List<Ball> cycleBalls) {
 
         int innings = latestBall.getInningsNumber();
         int over = latestBall.getOverNumber();
-
-        List<Ball> allBalls =
-                ballRepository.findByMatch_IdOrderByEventSequenceAsc(
-                        match.getId());
 
         int legalBallsInOver = 0;
         int runsInOver = 0;
@@ -202,24 +246,18 @@ public class OverPredictionService {
         int legalBallsInInnings = 0;
         int wicketsInInnings = 0;
 
-        for (Ball ball : allBalls) {
-
+        for (Ball ball : cycleBalls) {
             if (ball.getInningsNumber() == innings) {
-
                 if (ball.isLegalDelivery()) {
                     legalBallsInInnings++;
                 }
-
                 if (ball.isWicket()) {
                     wicketsInInnings++;
                 }
-
                 if (ball.getOverNumber() == over) {
-
                     if (ball.isLegalDelivery()) {
                         legalBallsInOver++;
                     }
-
                     runsInOver += value(ball.getRuns())
                             + value(ball.getExtras());
                 }
@@ -233,8 +271,7 @@ public class OverPredictionService {
         boolean overEnded =
                 legalBallsInOver >= 6
                 || inningsEnded
-                || "COMPLETED".equalsIgnoreCase(
-                        match.getStatus());
+                || "COMPLETED".equalsIgnoreCase(match.getStatus());
 
         if (!overEnded) {
             return;
@@ -253,16 +290,12 @@ public class OverPredictionService {
         int actualIndex = bucketIndex(actualBucket);
 
         for (OverPrediction prediction : predictions) {
-
             if (prediction.isScored()) {
                 continue;
             }
 
-            int predictedIndex =
-                    bucketIndex(prediction.getBucket());
-
-            int difference =
-                    Math.abs(predictedIndex - actualIndex);
+            int predictedIndex = bucketIndex(prediction.getBucket());
+            int difference = Math.abs(predictedIndex - actualIndex);
 
             int awardedPoints =
                     difference == 0 ? 10
@@ -273,29 +306,38 @@ public class OverPredictionService {
             prediction.setScored(true);
 
             User user = prediction.getUser();
+            if (awardedPoints > 0) {
+                user.setTotalPoints(user.getTotalPoints() + awardedPoints);
+                userRepository.save(user);
+            }
 
-            user.setTotalPoints(
-                    user.getTotalPoints() + awardedPoints);
+            FanMatchScore matchScore = fanMatchScoreRepository
+                    .findByMatch_IdAndUser_Id(match.getId(), user.getId())
+                    .orElseGet(() -> {
+                        FanMatchScore entry = new FanMatchScore();
+                        entry.setMatch(match);
+                        entry.setUser(user);
+                        entry.setPoints(0);
+                        return entry;
+                    });
+            matchScore.setPoints(matchScore.getPoints() + awardedPoints);
+            fanMatchScoreRepository.save(matchScore);
         }
 
         predictionRepository.saveAll(predictions);
     }
 
     private String bucketForRuns(int runs) {
-
         if (runs <= 5) {
             return "0-5";
         }
-
         if (runs <= 10) {
             return "6-10";
         }
-
         return "11+";
     }
 
     private int bucketIndex(String bucket) {
-
         return switch (bucket) {
             case "0-5" -> 0;
             case "6-10" -> 1;
@@ -309,8 +351,12 @@ public class OverPredictionService {
     }
 
     @Transactional(readOnly = true)
-    public List<OverPredictionResponse> getPredictions(
-            Long matchId) {
+    public List<OverPredictionResponse> getPredictions(Long matchId) {
+        if (!matchRepository.existsById(matchId)) {
+            throw new ResponseStatusException(
+                    HttpStatus.NOT_FOUND,
+                    "Match not found.");
+        }
 
         return predictionRepository.findByMatch_Id(matchId)
                 .stream()
@@ -319,45 +365,23 @@ public class OverPredictionService {
     }
 
     @Transactional(readOnly = true)
-    public List<LeaderboardResponse> getLeaderboard(
-            Long matchId) {
-
-        List<OverPrediction> predictions =
-                predictionRepository.findByMatch_Id(matchId);
-
-        Map<Long, User> users = new HashMap<>();
-        Map<Long, Integer> points = new HashMap<>();
-
-        for (OverPrediction prediction : predictions) {
-
-            Long userId = prediction.getUser().getId();
-
-            users.put(userId, prediction.getUser());
-
-            points.merge(
-                    userId,
-                    prediction.getPoints(),
-                    Integer::sum);
+    public List<LeaderboardResponse> getLeaderboard(Long matchId) {
+        if (!matchRepository.existsById(matchId)) {
+            throw new ResponseStatusException(
+                    HttpStatus.NOT_FOUND,
+                    "Match not found.");
         }
 
-        List<Long> rankedUserIds =
-                new ArrayList<>(points.keySet());
+        List<FanMatchScore> scores =
+                fanMatchScoreRepository.findLeaderboardByMatchId(matchId);
 
-        rankedUserIds.sort(
-                Comparator.comparingInt(
-                        (Long id) -> points.get(id)).reversed());
-
-        List<LeaderboardResponse> result =
-                new ArrayList<>();
-
-        for (int i = 0; i < rankedUserIds.size(); i++) {
-
-            Long userId = rankedUserIds.get(i);
-
+        List<LeaderboardResponse> result = new ArrayList<>(scores.size());
+        for (int i = 0; i < scores.size(); i++) {
+            FanMatchScore entry = scores.get(i);
             result.add(new LeaderboardResponse(
                     i + 1,
-                    users.get(userId).getUsername(),
-                    points.get(userId)));
+                    entry.getUser().getUsername(),
+                    entry.getPoints()));
         }
 
         return result;
@@ -368,9 +392,7 @@ public class OverPredictionService {
         predictionRepository.deleteByMatch_Id(matchId);
     }
 
-    private OverPredictionResponse toResponse(
-            OverPrediction prediction) {
-
+    private OverPredictionResponse toResponse(OverPrediction prediction) {
         return new OverPredictionResponse(
                 prediction.getId(),
                 prediction.getUser().getUsername(),

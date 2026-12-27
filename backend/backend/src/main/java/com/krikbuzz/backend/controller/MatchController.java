@@ -39,8 +39,8 @@ public class MatchController {
     }
 
     @GetMapping("/{id}")
-    public Match getMatchById(@PathVariable Long id) {
-        return matchService.getMatchById(id);
+    public Match getMatchById(@PathVariable String id) {
+        return matchService.resolveMatch(id);
     }
 
     @PostMapping
@@ -50,10 +50,12 @@ public class MatchController {
 
     @PostMapping("/{id}/simulate")
     public ResponseEntity<Map<String, Object>> simulateMatch(
-            @PathVariable Long id) {
+            @PathVariable String id) {
+
+        Match match = matchService.resolveMatch(id);
 
         boolean deliveryCreated =
-                demoMatchSimulator.simulateDelivery(id);
+                demoMatchSimulator.simulateDelivery(match.getId());
 
         if (!deliveryCreated) {
             return ResponseEntity.status(HttpStatus.CONFLICT)
@@ -68,14 +70,15 @@ public class MatchController {
                 Map.of(
                         "status", "success",
                         "message", "A demo delivery was simulated successfully.",
-                        "matchId", id
+                        "matchId", match.getId()
                 )
         );
     }
 
     @DeleteMapping("/{id}")
-    public String deleteMatch(@PathVariable Long id) {
-        matchService.deleteMatch(id);
+    public String deleteMatch(@PathVariable String id) {
+        Match match = matchService.resolveMatch(id);
+        matchService.deleteMatch(match.getId());
         return "Match deleted successfully!";
     }
 }

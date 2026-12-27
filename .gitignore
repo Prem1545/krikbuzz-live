@@ -4,6 +4,7 @@
 !.env.example
 **/application.properties
 **/application-*.properties
+!backend/backend/src/test/resources/application.properties
 
 # Java / Maven
 **/target/

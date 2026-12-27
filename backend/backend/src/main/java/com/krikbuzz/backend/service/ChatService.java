@@ -1,12 +1,16 @@
 package com.krikbuzz.backend.service;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
-import org.springframework.http.HttpStatus;
 
 import com.krikbuzz.backend.dto.ChatMessageResponse;
 import com.krikbuzz.backend.entity.ChatMessage;
@@ -20,32 +24,31 @@ public class ChatService {
 
     private final ChatMessageRepository chatMessageRepository;
     private final MatchRepository matchRepository;
-    private final GuestIdentityService guestIdentityService;
     private final SimpMessagingTemplate messagingTemplate;
     private final ChatRateLimitService chatRateLimitService;
     private final ChatModerationService chatModerationService;
+    private final TransactionTemplate transactionTemplate;
 
     public ChatService(
             ChatMessageRepository chatMessageRepository,
             MatchRepository matchRepository,
-            GuestIdentityService guestIdentityService,
             SimpMessagingTemplate messagingTemplate,
             ChatRateLimitService chatRateLimitService,
-            ChatModerationService chatModerationService) {
+            ChatModerationService chatModerationService,
+            PlatformTransactionManager transactionManager) {
 
         this.chatMessageRepository = chatMessageRepository;
         this.matchRepository = matchRepository;
-        this.guestIdentityService = guestIdentityService;
         this.messagingTemplate = messagingTemplate;
         this.chatRateLimitService = chatRateLimitService;
         this.chatModerationService = chatModerationService;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
     }
 
-    @Transactional
     public ChatMessageResponse sendMessage(
             Long matchId,
             String message,
-            String guestToken) {
+            User user) {
 
         if (message == null || message.trim().isEmpty()) {
             throw new ResponseStatusException(
@@ -63,34 +66,33 @@ public class ChatService {
             );
         }
 
-        User user = guestIdentityService.getGuestByToken(guestToken);
-
         Match match = matchRepository.findById(matchId)
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND,
                         "Match not found."
                 ));
 
-        // Limit each guest to five messages in a rolling ten-second window.
+        // Enforce rate limit and AI moderation outside the DB transaction
+        // so database connections are never held during Groq HTTP calls.
         chatRateLimitService.checkLimit(user.getId());
-
-        // Moderate before saving or broadcasting the message.
         chatModerationService.checkMessage(cleanMessage);
 
-        ChatMessage chatMessage = new ChatMessage();
-        chatMessage.setUser(user);
-        chatMessage.setMatch(match);
-        chatMessage.setMessage(cleanMessage);
+        ChatMessageResponse response = transactionTemplate.execute(status -> {
+            ChatMessage chatMessage = new ChatMessage();
+            chatMessage.setUser(user);
+            chatMessage.setMatch(match);
+            chatMessage.setMessage(cleanMessage);
 
-        ChatMessage savedMessage =
-                chatMessageRepository.save(chatMessage);
+            ChatMessage savedMessage =
+                    chatMessageRepository.save(chatMessage);
 
-        ChatMessageResponse response = new ChatMessageResponse(
-                savedMessage.getId(),
-                user.getUsername(),
-                savedMessage.getMessage(),
-                savedMessage.getCreatedAt()
-        );
+            return new ChatMessageResponse(
+                    savedMessage.getId(),
+                    user.getUsername(),
+                    savedMessage.getMessage(),
+                    savedMessage.getCreatedAt()
+            );
+        });
 
         messagingTemplate.convertAndSend(
                 "/topic/matches/" + match.getSlug() + "/chat",
@@ -110,9 +112,12 @@ public class ChatService {
             );
         }
 
-        return chatMessageRepository
-                .findTop100ByMatch_IdOrderByCreatedAtAsc(matchId)
-                .stream()
+        List<ChatMessage> latest = new ArrayList<>(
+                chatMessageRepository.findTop100ByMatch_IdOrderByIdDesc(matchId)
+        );
+        Collections.reverse(latest);
+
+        return latest.stream()
                 .map(chat -> new ChatMessageResponse(
                         chat.getId(),
                         chat.getUser().getUsername(),

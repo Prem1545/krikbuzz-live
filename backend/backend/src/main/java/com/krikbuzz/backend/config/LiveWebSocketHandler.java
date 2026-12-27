@@ -10,15 +10,21 @@ import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.handler.TextWebSocketHandler;
 
+import com.krikbuzz.backend.entity.Match;
 import com.krikbuzz.backend.service.LiveWebSocketHub;
+import com.krikbuzz.backend.service.MatchService;
 
 @Component
 public class LiveWebSocketHandler extends TextWebSocketHandler {
 
     private final LiveWebSocketHub hub;
+    private final MatchService matchService;
 
-    public LiveWebSocketHandler(LiveWebSocketHub hub) {
+    public LiveWebSocketHandler(
+            LiveWebSocketHub hub,
+            MatchService matchService) {
         this.hub = hub;
+        this.matchService = matchService;
     }
 
     @Override
@@ -28,23 +34,23 @@ public class LiveWebSocketHandler extends TextWebSocketHandler {
         Map<String, String> parameters = getQueryParameters(session);
 
         try {
-            Long matchId = Long.parseLong(
-                    parameters.getOrDefault("matchId", "")
+            String matchParam = parameters.getOrDefault("matchId", "").trim();
+            long since = Long.parseLong(
+                    parameters.getOrDefault("since", "0").trim()
             );
 
-            Long since = Long.parseLong(
-                    parameters.getOrDefault("since", "0")
-            );
-
-            if (matchId <= 0 || since < 0) {
+            if (matchParam.isEmpty() || since < 0) {
                 session.close(CloseStatus.BAD_DATA);
                 return;
             }
 
-            hub.connect(session, matchId, since);
+            Match match = matchService.resolveMatch(matchParam);
+            hub.connect(session, match, since);
 
-        } catch (NumberFormatException exception) {
-            session.close(CloseStatus.BAD_DATA);
+        } catch (Exception exception) {
+            if (session.isOpen()) {
+                session.close(CloseStatus.BAD_DATA);
+            }
         }
     }
 

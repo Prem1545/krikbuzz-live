@@ -1,4 +1,3 @@
-
 package com.krikbuzz.backend.dto;
 
 public class MatchScore {
@@ -21,6 +20,10 @@ public class MatchScore {
     private int ballsRemaining;
     private double requiredRunRate;
 
+    private String matchStatus;
+    private String matchResult;
+    private String inningsSummary;
+
     public MatchScore(
             int inningsNumber,
             int totalRuns,
@@ -29,6 +32,37 @@ public class MatchScore {
             int firstInningsRuns,
             int firstInningsWickets,
             int firstInningsLegalBalls) {
+        this(inningsNumber, totalRuns, wickets, legalBalls,
+                firstInningsRuns, firstInningsWickets, firstInningsLegalBalls,
+                null, null, null);
+    }
+
+    public MatchScore(
+            int inningsNumber,
+            int totalRuns,
+            int wickets,
+            int legalBalls,
+            int firstInningsRuns,
+            int firstInningsWickets,
+            int firstInningsLegalBalls,
+            String matchStatus,
+            String matchResult) {
+        this(inningsNumber, totalRuns, wickets, legalBalls,
+                firstInningsRuns, firstInningsWickets, firstInningsLegalBalls,
+                matchStatus, matchResult, null);
+    }
+
+    public MatchScore(
+            int inningsNumber,
+            int totalRuns,
+            int wickets,
+            int legalBalls,
+            int firstInningsRuns,
+            int firstInningsWickets,
+            int firstInningsLegalBalls,
+            String matchStatus,
+            String matchResult,
+            String inningsSummary) {
 
         this.inningsNumber = inningsNumber;
         this.totalRuns = totalRuns;
@@ -68,6 +102,10 @@ public class MatchScore {
             this.ballsRemaining = 0;
             this.requiredRunRate = 0.0;
         }
+
+        this.matchStatus = matchStatus;
+        this.matchResult = matchResult;
+        this.inningsSummary = inningsSummary;
     }
 
     private String calculateOvers(int legalBalls) {
@@ -140,5 +178,17 @@ public class MatchScore {
 
     public double getRequiredRunRate() {
         return requiredRunRate;
+    }
+
+    public String getMatchStatus() {
+        return matchStatus;
+    }
+
+    public String getMatchResult() {
+        return matchResult;
+    }
+
+    public String getInningsSummary() {
+        return inningsSummary;
     }
 }

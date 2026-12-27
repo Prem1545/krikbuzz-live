@@ -6,15 +6,26 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 
 import com.krikbuzz.backend.dto.ChatMessageResponse;
+import com.krikbuzz.backend.entity.Match;
+import com.krikbuzz.backend.entity.User;
 import com.krikbuzz.backend.service.ChatService;
+import com.krikbuzz.backend.service.CurrentUserService;
+import com.krikbuzz.backend.service.MatchService;
 
 @RestController
 public class ChatController {
 
     private final ChatService chatService;
+    private final MatchService matchService;
+    private final CurrentUserService currentUserService;
 
-    public ChatController(ChatService chatService) {
+    public ChatController(
+            ChatService chatService,
+            MatchService matchService,
+            CurrentUserService currentUserService) {
         this.chatService = chatService;
+        this.matchService = matchService;
+        this.currentUserService = currentUserService;
     }
 
     @GetMapping({
@@ -22,9 +33,10 @@ public class ChatController {
             "/api/matches/{matchId}/chat"
     })
     public List<ChatMessageResponse> getMessages(
-            @PathVariable Long matchId) {
+            @PathVariable String matchId) {
 
-        return chatService.getMessages(matchId);
+        Match match = matchService.resolveMatch(matchId);
+        return chatService.getMessages(match.getId());
     }
 
     @PostMapping({
@@ -33,20 +45,21 @@ public class ChatController {
     })
     @ResponseStatus(HttpStatus.CREATED)
     public ChatMessageResponse sendMessage(
-            @PathVariable Long matchId,
-            @RequestBody ChatRequest request,
-            @RequestHeader("X-Guest-Token") String guestToken) {
+            @PathVariable String matchId,
+            @RequestBody(required = false) ChatRequest request) {
 
-        String message = request.getMessage();
+        User user = currentUserService.requireCurrentUser();
+        Match match = matchService.resolveMatch(matchId);
+        String message = request == null ? null : request.getMessage();
 
         if (message == null || message.isBlank()) {
-            message = request.getText();
+            message = request == null ? null : request.getText();
         }
 
         return chatService.sendMessage(
-                matchId,
+                match.getId(),
                 message,
-                guestToken
+                user
         );
     }
 

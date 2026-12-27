@@ -1,57 +1,53 @@
 
 package com.krikbuzz.backend.controller;
 
-import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.server.ResponseStatusException;
 
 import com.krikbuzz.backend.dto.AskMatchRequest;
 import com.krikbuzz.backend.dto.AskMatchResponse;
 import com.krikbuzz.backend.entity.Match;
-import com.krikbuzz.backend.repository.MatchRepository;
 import com.krikbuzz.backend.service.AskMatchService;
+import com.krikbuzz.backend.service.MatchService;
 
 @RestController
 public class AskMatchController {
 
     private final AskMatchService askMatchService;
-    private final MatchRepository matchRepository;
+    private final MatchService matchService;
 
     public AskMatchController(
             AskMatchService askMatchService,
-            MatchRepository matchRepository) {
+            MatchService matchService) {
 
         this.askMatchService = askMatchService;
-        this.matchRepository = matchRepository;
+        this.matchService = matchService;
     }
 
     // Existing endpoint: ask using match slug.
     @PostMapping("/api/ask/match/{slug}")
     public AskMatchResponse askMatchBySlug(
             @PathVariable String slug,
-            @RequestBody AskMatchRequest request) {
+            @RequestBody(required = false) AskMatchRequest request) {
 
-        return askMatchService.ask(slug, request.question());
+        String question = request == null ? null : request.question();
+        return askMatchService.ask(slug, question);
     }
 
-    // Challenge endpoint: ask using match ID.
+    // Challenge endpoint: ask using match ID or slug.
     @PostMapping("/api/matches/{id}/ask")
     public AskMatchResponse askMatchById(
-            @PathVariable Long id,
-            @RequestBody AskMatchRequest request) {
+            @PathVariable String id,
+            @RequestBody(required = false) AskMatchRequest request) {
 
-        Match match = matchRepository.findById(id)
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND,
-                        "Match not found."
-                ));
+        Match match = matchService.resolveMatch(id);
+        String question = request == null ? null : request.question();
 
         return askMatchService.ask(
                 match.getSlug(),
-                request.question()
+                question
         );
     }
 }

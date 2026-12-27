@@ -25,29 +25,24 @@ public class PredictionService {
     private final MatchRepository matchRepository;
     private final UserRepository userRepository;
     private final BallRepository ballRepository;
-    private final GuestIdentityService guestIdentityService;
 
     public PredictionService(
             PredictionRepository predictionRepository,
             MatchRepository matchRepository,
             UserRepository userRepository,
-            BallRepository ballRepository,
-            GuestIdentityService guestIdentityService) {
+            BallRepository ballRepository) {
 
         this.predictionRepository = predictionRepository;
         this.matchRepository = matchRepository;
         this.userRepository = userRepository;
         this.ballRepository = ballRepository;
-        this.guestIdentityService = guestIdentityService;
     }
 
     @Transactional
     public PredictionResponse createPrediction(
             Long matchId,
             String predictedWinner,
-            String guestToken) {
-
-        User user = guestIdentityService.getGuestByToken(guestToken);
+            User user) {
 
         Match match = matchRepository.findById(matchId)
                 .orElseThrow(() ->
@@ -124,8 +119,8 @@ public class PredictionService {
         }
 
         List<Ball> balls =
-                ballRepository.findByMatch_IdOrderByEventSequenceAsc(
-                        match.getId());
+                ballRepository.findCycleBalls(
+                        match.getId(), match.effectiveCycle());
 
         int firstInningsRuns = 0;
         int secondInningsRuns = 0;

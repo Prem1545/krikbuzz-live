@@ -51,7 +51,11 @@ public class Ball {
     @Column(nullable = false)
     private Long eventSequence;
 
+    @Column(length = 1000)
     private String commentary;
+
+    @Column
+    private Integer matchCycle = 1;
 
     public Long getId() {
         return id;
@@ -161,6 +165,10 @@ public class Ball {
         return eventSequence;
     }
 
+    public Long getSeq() {
+        return eventSequence;
+    }
+
     public void setEventSequence(Long eventSequence) {
         this.eventSequence = eventSequence;
     }
@@ -171,5 +179,17 @@ public class Ball {
 
     public void setCommentary(String commentary) {
         this.commentary = commentary;
+    }
+
+    public Integer getMatchCycle() {
+        return matchCycle;
+    }
+
+    public void setMatchCycle(Integer matchCycle) {
+        this.matchCycle = matchCycle;
+    }
+
+    public int effectiveCycle() {
+        return matchCycle == null || matchCycle < 1 ? 1 : matchCycle;
     }
 }

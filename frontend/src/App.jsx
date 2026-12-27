@@ -1,12 +1,27 @@
-
-import { useEffect, useState } from 'react';
-import axios from 'axios';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Client } from '@stomp/stompjs';
 import './App.css';
 import AskMatch from './components/AskMatch';
+import AuthPanel from './components/AuthPanel';
+import {
+  apiClient,
+  clearStoredAuth,
+  extractErrorMessage,
+  getStoredAuth,
+  getWsBaseUrl,
+  saveStoredAuth,
+} from './services/api';
 
-const API_URL =
-  import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080';
+const OFFLINE_SNAPSHOT_KEY = 'krikbuzzOfflineSnapshot';
+
+function getOfflineSnapshot() {
+  try {
+    const raw = localStorage.getItem(OFFLINE_SNAPSHOT_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
 
 function App() {
   const [match, setMatch] = useState(null);
@@ -16,27 +31,23 @@ function App() {
   const [theme, setTheme] = useState('light');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [isOffline, setIsOffline] = useState(
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+  const [usingCachedScorecard, setUsingCachedScorecard] = useState(false);
+  const [wicketAlerts, setWicketAlerts] = useState(
+    typeof Notification !== 'undefined' && Notification.permission === 'granted'
+  );
+  const [wicketToast, setWicketToast] = useState('');
+  const [scrolled, setScrolled] = useState(false);
 
-  const [guest, setGuest] = useState(() => {
-    try {
-      const savedGuest = JSON.parse(localStorage.getItem('krikbuzzGuest'));
-      return savedGuest?.id && savedGuest?.username && savedGuest?.guestToken
-        ? savedGuest
-        : null;
-    } catch {
-      return null;
-    }
-  });
-
-  const [username, setUsername] = useState('');
-  const [guestLoading, setGuestLoading] = useState(false);
-  const [guestError, setGuestError] = useState('');
+  const [auth, setAuth] = useState(() => getStoredAuth());
 
   const [overPredictions, setOverPredictions] = useState([]);
   const [selectedBucket, setSelectedBucket] = useState('');
   const [predictionLoading, setPredictionLoading] = useState(false);
-  const [predictionError, setPredictionError] = useState('');
-  const [predictionSuccess, setPredictionSuccess] = useState('');
+  const [predictionErrorState, setPredictionErrorState] = useState(null);
+  const [predictionSuccessState, setPredictionSuccessState] = useState(null);
 
   const [leaderboard, setLeaderboard] = useState([]);
   const [leaderboardLoading, setLeaderboardLoading] = useState(true);
@@ -47,54 +58,99 @@ function App() {
   const [chatLoading, setChatLoading] = useState(false);
   const [chatError, setChatError] = useState('');
 
-  async function handleGuestRegister(event) {
-    event.preventDefault();
-    const cleanUsername = username.trim();
+  const lastSeqRef = useRef(0);
+  const chatBoxRef = useRef(null);
+  const wicketAlertsRef = useRef(false);
 
-    if (cleanUsername.length < 3 || cleanUsername.length > 20) {
-      setGuestError('Username must be between 3 and 20 characters.');
-      return;
-    }
+  useEffect(() => {
+    wicketAlertsRef.current = wicketAlerts;
+  }, [wicketAlerts]);
 
+  useEffect(() => {
+    if (!wicketToast) return;
+    const timer = setTimeout(() => setWicketToast(''), 6000);
+    return () => clearTimeout(timer);
+  }, [wicketToast]);
+
+  useEffect(() => {
+    const handleOnline = () => setIsOffline(false);
+    const handleOffline = () => setIsOffline(true);
+    const handleScroll = () => setScrolled(window.scrollY > 24);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    handleScroll();
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('scroll', handleScroll);
+    };
+  }, []);
+
+  // Persist latest scorecard and recent deliveries for offline viewing.
+  useEffect(() => {
+    if (!match || !score) return;
     try {
-      setGuestLoading(true);
-      setGuestError('');
-
-      const response = await axios.post(
-        `${API_URL}/api/guests/register`,
-        { username: cleanUsername }
+      localStorage.setItem(
+        OFFLINE_SNAPSHOT_KEY,
+        JSON.stringify({
+          match,
+          score,
+          deliveries: deliveries.slice(-10),
+          savedAt: new Date().toISOString()
+        })
       );
-
-      localStorage.setItem('krikbuzzGuest', JSON.stringify(response.data));
-      setGuest(response.data);
-      setUsername('');
-    } catch (err) {
-      setGuestError(
-        err.response?.data?.message ||
-        err.response?.data?.error ||
-        'Unable to register. Try another username.'
-      );
-    } finally {
-      setGuestLoading(false);
+    } catch {
+      // Ignore storage quota errors.
     }
-  }
+  }, [match, score, deliveries]);
 
-  function handleGuestLogout() {
-    localStorage.removeItem('krikbuzzGuest');
-    setGuest(null);
-    setGuestError('');
-    setPredictionError('');
-    setPredictionSuccess('');
+  const handleLogout = useCallback(() => {
+    clearStoredAuth();
+    setAuth(null);
+    setPredictionErrorState(null);
+    setPredictionSuccessState(null);
     setSelectedBucket('');
     setChatInput('');
     setChatError('');
-  }
+  }, []);
 
-  // Load available matches.
+  // Validate stored Bearer token on initial load.
+  useEffect(() => {
+    if (!auth?.token) return;
+    let active = true;
+
+    apiClient.get('/api/auth/me')
+      .then((res) => {
+        if (!active) return;
+        const updated = { token: auth.token, user: res.data };
+        saveStoredAuth(updated);
+        setAuth(updated);
+      })
+      .catch((err) => {
+        if (!active) return;
+        if (err?.response?.status === 401) {
+          handleLogout();
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [auth?.token, handleLogout]);
+
+  // Auto-scroll chat box when new messages arrive.
+  useEffect(() => {
+    if (chatBoxRef.current) {
+      chatBoxRef.current.scrollTop = chatBoxRef.current.scrollHeight;
+    }
+  }, [chatMessages.length]);
+
+  // Load demo match metadata.
   useEffect(() => {
     let active = true;
 
-    axios.get(`${API_URL}/api/matches`)
+    apiClient.get('/api/matches')
       .then((response) => {
         if (!active) return;
 
@@ -108,9 +164,20 @@ function App() {
         }
 
         setMatch(demoMatch);
+        setUsingCachedScorecard(false);
       })
       .catch(() => {
-        if (active) setError('Unable to connect to the cricket server.');
+        if (!active) return;
+        const cached = getOfflineSnapshot();
+        if (cached?.match && cached?.score) {
+          setMatch(cached.match);
+          setScore(cached.score);
+          setDeliveries(Array.isArray(cached.deliveries) ? cached.deliveries : []);
+          setUsingCachedScorecard(true);
+          setError('');
+        } else {
+          setError('Unable to connect to the cricket server.');
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -121,40 +188,154 @@ function App() {
     };
   }, []);
 
-  // Load match data, chat history and connect WebSocket.
+  const matchId = match?.id;
+  const matchSlug = match?.slug;
+
+  const refreshMatchState = useCallback(async () => {
+    if (!matchSlug) return;
+    try {
+      const [scoreRes, predRes, lbRes] = await Promise.all([
+        apiClient.get(`/api/matches/${matchSlug}/score`),
+        apiClient.get(`/api/matches/${matchSlug}/predictions`),
+        apiClient.get(`/api/matches/${matchSlug}/leaderboard`),
+      ]);
+      setScore(scoreRes.data);
+      setOverPredictions(Array.isArray(predRes.data) ? predRes.data : []);
+      setLeaderboard(Array.isArray(lbRes.data) ? lbRes.data : []);
+    } catch (err) {
+      console.error('Unable to refresh match state:', err);
+    }
+  }, [matchSlug]);
+
+  // Initial load + native /ws?matchId=<slug>&since=<seq> with ordered replay + STOMP chat.
   useEffect(() => {
-    if (!match) return;
+    if (!matchId || !matchSlug) return;
 
     let active = true;
-    let stompClient;
+    let ws = null;
+    let reconnectTimer = null;
+    let reconnectAttempt = 0;
+    let stompClient = null;
 
-    async function connectToLiveMatch() {
+    function applyBallEvent(event) {
+      if (!active || event?.type !== 'ball') return;
+
+      const seq = Number(event.seq ?? event.eventSequence ?? 0);
+      if (seq > lastSeqRef.current) {
+        lastSeqRef.current = seq;
+      }
+
+      if (event.score) {
+        setScore(event.score);
+        setUsingCachedScorecard(false);
+      }
+
+      if (event.wicket) {
+        const wicketMsg = `WICKET! ${event.batter || 'Batter'} dismissed by ${event.bowler || 'Bowler'} (${event.overNumber}.${event.ballNumber})`;
+        setWicketToast(wicketMsg);
+        if (
+          wicketAlertsRef.current &&
+          typeof Notification !== 'undefined' &&
+          Notification.permission === 'granted'
+        ) {
+          try {
+            new Notification('Krikbuzz Live — Wicket!', {
+              body: wicketMsg,
+              icon: '/favicon.svg'
+            });
+          } catch {
+            // Ignore notification runtime restrictions.
+          }
+        }
+      }
+
+      if (event.matchStatus) {
+        setMatch((previous) =>
+          previous ? { ...previous, status: event.matchStatus } : previous
+        );
+      }
+
+      setDeliveries((previous) => {
+        const normalized = {
+          ...event,
+          eventSequence: seq,
+        };
+        const filtered = previous.filter(
+          (item) => Number(item.eventSequence) !== seq
+        );
+        return [...filtered, normalized]
+          .sort((a, b) => Number(a.eventSequence) - Number(b.eventSequence))
+          .slice(-10);
+      });
+    }
+
+    function openBallWebSocket() {
+      if (!active) return;
+
+      const wsUrl = `${getWsBaseUrl()}/ws?matchId=${encodeURIComponent(
+        matchSlug
+      )}&since=${lastSeqRef.current}`;
+
+      ws = new WebSocket(wsUrl);
+
+      ws.onopen = () => {
+        if (!active) return;
+        reconnectAttempt = 0;
+        setConnectionStatus('CONNECTED');
+      };
+
+      ws.onmessage = (messageEvent) => {
+        try {
+          const payload = JSON.parse(messageEvent.data);
+          applyBallEvent(payload);
+        } catch (err) {
+          console.error('Invalid WebSocket payload:', err);
+        }
+      };
+
+      ws.onerror = () => {
+        if (active) setConnectionStatus('RECONNECTING');
+      };
+
+      ws.onclose = () => {
+        if (!active) return;
+        setConnectionStatus('RECONNECTING');
+        const delayMs = Math.min(5000, 1000 * Math.pow(2, reconnectAttempt));
+        reconnectAttempt += 1;
+        reconnectTimer = setTimeout(openBallWebSocket, delayMs);
+      };
+    }
+
+    async function bootstrapLiveMatch() {
       try {
-        const scoreResponse = await axios.get(
-          `${API_URL}/api/matches/${match.id}/score`
-        );
-
-        if (!active) return;
-        setScore(scoreResponse.data);
-
-        const ballsResponse = await axios.get(
-          `${API_URL}/api/matches/${match.id}/balls`
-        );
+        const [scoreRes, ballsRes] = await Promise.all([
+          apiClient.get(`/api/matches/${matchSlug}/score`),
+          apiClient.get(`/api/matches/${matchSlug}/balls?since=0`),
+        ]);
 
         if (!active) return;
 
-        const ballData = Array.isArray(ballsResponse.data)
-          ? ballsResponse.data
-          : ballsResponse.data?.balls || [];
+        setScore(scoreRes.data);
+
+        const ballData = Array.isArray(ballsRes.data)
+          ? ballsRes.data
+          : ballsRes.data?.balls || [];
+
+        if (ballData.length > 0) {
+          const maxSeq = Number(
+            ballData[ballData.length - 1].eventSequence || 0
+          );
+          lastSeqRef.current = maxSeq;
+        }
 
         setDeliveries(ballData.slice(-10));
       } catch (err) {
-        console.error('Unable to load match data:', err);
+        console.error('Unable to load initial match data:', err);
       }
 
       try {
-        const chatResponse = await axios.get(
-          `${API_URL}/api/chat/match/${match.id}`
+        const chatResponse = await apiClient.get(
+          `/api/matches/${matchSlug}/chat`
         );
 
         if (!active) return;
@@ -170,10 +351,12 @@ function App() {
 
       if (!active) return;
 
-      const wsUrl = API_URL.replace(/^http/, 'ws') + '/stomp';
+      openBallWebSocket();
 
+      // STOMP carries real-time fan chat and async AI commentary upgrades.
+      const stompUrl = `${getWsBaseUrl()}/stomp`;
       stompClient = new Client({
-        brokerURL: wsUrl,
+        brokerURL: stompUrl,
         reconnectDelay: 5000,
         heartbeatIncoming: 10000,
         heartbeatOutgoing: 10000,
@@ -181,42 +364,30 @@ function App() {
         onConnect: () => {
           if (!active) return;
 
-          setConnectionStatus('CONNECTED');
-
           stompClient.subscribe(
-            `/topic/matches/${match.slug}`,
+            `/topic/matches/${matchSlug}`,
             (message) => {
               const update = JSON.parse(message.body);
-
-              setScore((previous) => ({
-                ...previous,
-                ...update
-              }));
-
-              if (update.matchStatus) {
-                setMatch((previous) => ({
-                  ...previous,
-                  status: update.matchStatus
-                }));
+              if (update.inningsSummary) {
+                setScore((previous) =>
+                  previous ? { ...previous, inningsSummary: update.inningsSummary } : previous
+                );
               }
+              if (update.eventSequence === undefined) return;
+              const seq = Number(update.eventSequence);
 
-              if (update.eventSequence !== undefined) {
-                setDeliveries((previous) => {
-                  const updated = [
-                    ...previous.filter(
-                      (ball) =>
-                        ball.eventSequence !== update.eventSequence
-                    ),
-                    update
-                  ];
-                  return updated.slice(-10);
-                });
-              }
+              setDeliveries((previous) =>
+                previous.map((ball) =>
+                  Number(ball.eventSequence) === seq
+                    ? { ...ball, commentary: update.commentary }
+                    : ball
+                )
+              );
             }
           );
 
           stompClient.subscribe(
-            `/topic/matches/${match.slug}/chat`,
+            `/topic/matches/${matchSlug}/chat`,
             (message) => {
               const incomingMessage = JSON.parse(message.body);
 
@@ -229,72 +400,31 @@ function App() {
             }
           );
         },
-
-        onDisconnect: () => {
-          if (active) setConnectionStatus('DISCONNECTED');
-        },
-
-        onWebSocketClose: () => {
-          if (active) setConnectionStatus('RECONNECTING');
-        },
-
-        onStompError: (frame) => {
-          console.error('STOMP error:', frame.headers.message);
-          if (active) setConnectionStatus('ERROR');
-        }
       });
-
-      stompClient.onWebSocketError = (err) => {
-        console.error('WebSocket error:', err);
-      };
 
       stompClient.activate();
     }
 
-    connectToLiveMatch();
+    bootstrapLiveMatch();
 
     return () => {
       active = false;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (ws) ws.close();
       if (stompClient) stompClient.deactivate();
     };
-  }, [match?.id, match?.slug]);
+  }, [matchId, matchSlug]);
 
-  // Refresh score.
+  // Refresh predictions periodically.
   useEffect(() => {
-    if (!match?.id) return;
-
-    let active = true;
-
-    async function refreshScore() {
-      try {
-        const response = await axios.get(
-          `${API_URL}/api/matches/${match.id}/score`
-        );
-        if (active) setScore(response.data);
-      } catch (err) {
-        console.error('Unable to refresh score:', err);
-      }
-    }
-
-    refreshScore();
-    const interval = setInterval(refreshScore, 3000);
-
-    return () => {
-      active = false;
-      clearInterval(interval);
-    };
-  }, [match?.id]);
-
-  // Refresh predictions.
-  useEffect(() => {
-    if (!match?.id) return;
+    if (!matchSlug) return;
 
     let active = true;
 
     async function loadOverPredictions() {
       try {
-        const response = await axios.get(
-          `${API_URL}/api/matches/${match.id}/predictions`
+        const response = await apiClient.get(
+          `/api/matches/${matchSlug}/predictions`
         );
 
         if (!active) return;
@@ -306,9 +436,6 @@ function App() {
         );
       } catch (err) {
         console.error('Unable to load over predictions:', err);
-        if (active) {
-          setPredictionError('Unable to load community predictions.');
-        }
       }
     }
 
@@ -319,18 +446,18 @@ function App() {
       active = false;
       clearInterval(interval);
     };
-  }, [match?.id]);
+  }, [matchSlug]);
 
-  // Refresh leaderboard.
+  // Refresh leaderboard periodically.
   useEffect(() => {
-    if (!match?.id) return;
+    if (!matchSlug) return;
 
     let active = true;
 
     async function loadLeaderboard() {
       try {
-        const response = await axios.get(
-          `${API_URL}/api/matches/${match.id}/leaderboard`
+        const response = await apiClient.get(
+          `/api/matches/${matchSlug}/leaderboard`
         );
 
         if (!active) return;
@@ -358,18 +485,91 @@ function App() {
       active = false;
       clearInterval(interval);
     };
-  }, [match?.id]);
+  }, [matchSlug]);
 
-  // Send chat message.
+  const currentInnings = score?.inningsNumber || 1;
+  const firstInnings = currentInnings === 1;
+
+  const firstTeam = match?.teamA || 'Team A';
+  const secondTeam = match?.teamB || 'Team B';
+
+  const matchStatus =
+    score?.matchStatus || match?.status || 'LOADING';
+
+  const isCompleted = matchStatus.toUpperCase() === 'COMPLETED';
+  const legalBalls = Number(score?.legalBalls ?? 0);
+
+  const inningsEnded =
+    legalBalls >= 120 || Number(score?.wickets ?? 0) >= 10;
+
+  const latestBallInCurrentInnings = [...deliveries]
+    .reverse()
+    .find(
+      (ball) => Number(ball.inningsNumber) === Number(currentInnings)
+    );
+
+  // Align open prediction window with OverPredictionService.getOpenOver.
+  let predictionInnings = currentInnings;
+  let openOver = 0;
+  let canPredict = Boolean(score) && !isCompleted;
+
+  if (currentInnings === 1) {
+    if (
+      inningsEnded ||
+      (latestBallInCurrentInnings &&
+        Number(latestBallInCurrentInnings.overNumber) >= 19)
+    ) {
+      predictionInnings = 2;
+      openOver = 0;
+    } else {
+      predictionInnings = 1;
+      openOver = latestBallInCurrentInnings
+        ? Number(latestBallInCurrentInnings.overNumber) + 1
+        : 0;
+    }
+  } else if (
+    inningsEnded ||
+    (latestBallInCurrentInnings &&
+      Number(latestBallInCurrentInnings.overNumber) >= 19)
+  ) {
+    canPredict = false;
+    openOver = 19;
+  } else {
+    predictionInnings = 2;
+    openOver = latestBallInCurrentInnings
+      ? Number(latestBallInCurrentInnings.overNumber) + 1
+      : 0;
+  }
+
+  const predictionWindowKey = `${predictionInnings}-${openOver}`;
+  const predictionError =
+    predictionErrorState?.key === predictionWindowKey
+      ? predictionErrorState.message
+      : '';
+  const predictionSuccess =
+    predictionSuccessState?.key === predictionWindowKey
+      ? predictionSuccessState.message
+      : '';
+
+  const currentUserName = auth?.user?.username || auth?.user?.name;
+
+  const myOverPrediction = overPredictions.find(
+    (prediction) =>
+      currentUserName &&
+      prediction.username === currentUserName &&
+      Number(prediction.innings) === Number(predictionInnings) &&
+      Number(prediction.over) === Number(openOver)
+  );
+
   async function handleChatSubmit(event) {
     event.preventDefault();
 
-    if (!guest) {
-      setChatError('Please join the community before chatting.');
+    if (!auth?.token) {
+      setChatError('Please sign in to send chat messages.');
       return;
     }
 
-    if (!match?.id) {
+    if (!matchSlug) {
       setChatError('Match information is not available.');
       return;
     }
@@ -390,10 +590,9 @@ function App() {
       setChatLoading(true);
       setChatError('');
 
-      const response = await axios.post(
-        `${API_URL}/api/chat/match/${match.id}`,
-        { message: cleanMessage },
-        { headers: { 'X-Guest-Token': guest.guestToken } }
+      const response = await apiClient.post(
+        `/api/matches/${matchSlug}/chat`,
+        { text: cleanMessage }
       );
 
       setChatMessages((previous) => {
@@ -405,63 +604,74 @@ function App() {
 
       setChatInput('');
     } catch (err) {
+      if (err?.response?.status === 401) {
+        handleLogout();
+      }
       setChatError(
-        err.response?.data?.message ||
-        err.response?.data?.error ||
-        'Unable to send your message. Please try again.'
+        extractErrorMessage(
+          err,
+          'Unable to send your message. Please try again.'
+        )
       );
     } finally {
       setChatLoading(false);
     }
   }
 
-  // Submit prediction for the upcoming over.
   async function handlePredictionSubmit(event) {
     event.preventDefault();
 
-    if (!guest) {
-      setPredictionError('Please join the community before predicting.');
+    if (!auth?.token) {
+      setPredictionErrorState({
+        key: predictionWindowKey,
+        message: 'Please sign in before predicting.'
+      });
       return;
     }
 
-    if (!match?.id || !score) {
-      setPredictionError('Match information is not available.');
+    if (!matchSlug || !score) {
+      setPredictionErrorState({
+        key: predictionWindowKey,
+        message: 'Match information is not available.'
+      });
       return;
     }
 
     if (!selectedBucket) {
-      setPredictionError('Please select a runs bucket.');
+      setPredictionErrorState({
+        key: predictionWindowKey,
+        message: 'Please select a runs bucket.'
+      });
       return;
     }
 
     if (isCompleted || !canPredict) {
-      setPredictionError(
-        'This prediction window is closed. The target over has started.'
-      );
+      setPredictionErrorState({
+        key: predictionWindowKey,
+        message: 'This prediction window is closed. The target over has started.'
+      });
       return;
     }
 
     if (myOverPrediction) {
-      setPredictionError('You have already predicted this over.');
+      setPredictionErrorState({
+        key: predictionWindowKey,
+        message: 'You have already predicted this over.'
+      });
       return;
     }
 
     try {
       setPredictionLoading(true);
-      setPredictionError('');
-      setPredictionSuccess('');
+      setPredictionErrorState(null);
+      setPredictionSuccessState(null);
 
-      const response = await axios.post(
-        `${API_URL}/api/matches/${match.id}/predictions`,
+      const response = await apiClient.post(
+        `/api/matches/${matchSlug}/predictions`,
         {
           innings: predictionInnings,
           over: openOver,
           bucket: selectedBucket
-        },
-        {
-          headers: {
-            'X-Guest-Token': guest.guestToken
-          }
         }
       );
 
@@ -472,22 +682,43 @@ function App() {
 
       setSelectedBucket('');
 
-      setPredictionSuccess(
-        `Your prediction for innings ${predictionInnings}, over ${openOver + 1} has been saved!`
-      );
+      setPredictionSuccessState({
+        key: predictionWindowKey,
+        message: `Your prediction for Innings ${predictionInnings}, Over ${openOver + 1} has been saved!`
+      });
     } catch (err) {
-      setPredictionError(
-        err.response?.data?.message ||
-        err.response?.data?.error ||
-        'Unable to submit your prediction. Please try again.'
-      );
+      if (err?.response?.status === 401) {
+        handleLogout();
+      }
+      setPredictionErrorState({
+        key: predictionWindowKey,
+        message: extractErrorMessage(
+          err,
+          'Unable to submit your prediction. Please try again.'
+        )
+      });
     } finally {
       setPredictionLoading(false);
     }
   }
 
   function toggleTheme() {
-    setTheme((current) => current === 'light' ? 'dark' : 'light');
+    setTheme((current) => (current === 'light' ? 'dark' : 'light'));
+  }
+
+  async function toggleWicketAlerts() {
+    if (wicketAlerts) {
+      setWicketAlerts(false);
+      return;
+    }
+    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      try {
+        await Notification.requestPermission();
+      } catch {
+        // Fall back to in-app wicket alert banner.
+      }
+    }
+    setWicketAlerts(true);
   }
 
   function getBallLabel(ball) {
@@ -513,65 +744,11 @@ function App() {
     });
   }
 
-  const currentInnings = score?.inningsNumber || 1;
-  const firstInnings = currentInnings === 1;
-
-  const firstTeam = match?.teamA || 'Team A';
-  const secondTeam = match?.teamB || 'Team B';
-
-  const matchStatus =
-    score?.matchStatus || match?.status || 'LOADING';
-
-  const isCompleted = matchStatus.toUpperCase() === 'COMPLETED';
-
-  const legalBalls = Number(score?.legalBalls ?? 0);
-
-  /*
-   * PREDICTION WINDOW CALCULATION
-   *
-   * Use the actual latest delivery's over number.
-   * Do not use legalBalls % 6 because wides and no-balls
-   * do not count as legal balls.
-   */
-
-  const inningsEnded =
-    legalBalls >= 120 || Number(score?.wickets ?? 0) >= 10;
-
-  const predictionInnings =
-    currentInnings === 1 && inningsEnded
-      ? 2
-      : currentInnings;
-
-  const latestBallInCurrentInnings = [...deliveries]
-    .reverse()
-    .find(
-      (ball) =>
-        Number(ball.inningsNumber) === Number(predictionInnings)
-    );
-
-  const openOver = latestBallInCurrentInnings
-    ? Number(latestBallInCurrentInnings.overNumber) + 1
-    : 0;
-
-  // The upcoming over is open until its first delivery appears.
-  const canPredict =
-    Boolean(score) &&
-    !isCompleted &&
-    openOver < 20;
-
-  const myOverPrediction = overPredictions.find(
-    (prediction) =>
-      guest &&
-      prediction.username === guest.username &&
-      Number(prediction.innings) === Number(predictionInnings) &&
-      Number(prediction.over) === Number(openOver)
-  );
-
   function getMatchResult() {
     if (!score || !isCompleted || currentInnings !== 2) return '';
 
     if (score.totalRuns >= score.target && score.target > 0) {
-      return `${secondTeam} won by ${10 - score.wickets} wickets`;
+      return `${secondTeam} won by ${Math.max(1, 10 - score.wickets)} wickets`;
     }
 
     if (score.totalRuns === score.firstInningsRuns) {
@@ -584,120 +761,114 @@ function App() {
 
   const matchResult = score?.matchResult || getMatchResult();
 
+  const connectionClass =
+    connectionStatus === 'CONNECTED'
+      ? 'is-connected'
+      : connectionStatus === 'RECONNECTING'
+        ? 'is-reconnecting'
+        : 'is-disconnected';
+
   return (
     <div className="app-container" data-theme={theme}>
 
-      <header className="topbar">
-        <div className="brand">
-          <i className="bi bi-broadcast-pin brand-icon"></i>
-          Krikbuzz <span>Live</span>
-        </div>
+      <div className="kb-ambient-bg" aria-hidden="true">
+        <div className="kb-blur-orange"></div>
+        <div className="kb-blur-cyan"></div>
+        <div className="kb-diagonal-lines"></div>
+        <div className="kb-geometric-shape"></div>
+      </div>
 
-        <nav className="nav-links">
-          <a href="#live">Match</a>
-          <a href="#commentary">Commentary</a>
-          <a href="#chat">Fan Chat</a>
-          <a href="#ask-match">Ask AI</a>
-          <a href="#predictions">Predictions</a>
-          <a href="#leaderboard">Leaderboard</a>
-        </nav>
+      <div className={`topbar-wrap${scrolled ? ' is-scrolled' : ''}`}>
+        <header className="topbar">
+          <a href="#live" className="brand">
+            <span className="brand-tag">&lt;</span>
+            <span>Krikbuzz</span>
+            <span className="brand-accent">Live/&gt;</span>
+          </a>
 
-        <div className="d-flex align-items-center gap-2">
-          {guest && (
-            <div className="guest-profile">
-              <div className="guest-avatar">
-                <i className="bi bi-person-fill"></i>
-              </div>
-              <span>{guest.username}</span>
-              <button
-                className="btn btn-sm btn-outline-secondary"
-                onClick={handleGuestLogout}
-                title="Logout"
-                aria-label="Logout"
-              >
-                <i className="bi bi-box-arrow-right"></i>
-              </button>
-            </div>
-          )}
+          <nav className="nav-links" aria-label="Main navigation">
+            <a href="#live">Match</a>
+            <a href="#commentary">Commentary</a>
+            <a href="#chat">Fan Chat</a>
+            <a href="#ask-match">Ask AI</a>
+            <a href="#predictions">Predictions</a>
+            <a href="#leaderboard">Leaderboard</a>
+          </nav>
 
-          <button
-            className="btn btn-outline-secondary btn-sm"
-            onClick={toggleTheme}
-            aria-label="Toggle theme"
-          >
-            <i className={`bi ${theme === 'light' ? 'bi-moon-stars' : 'bi-sun'}`}></i>
-            <span className="ms-2">
-              {theme === 'light' ? 'Dark' : 'Light'}
-            </span>
-          </button>
-        </div>
-      </header>
+          <div className="d-flex align-items-center gap-2">
+            <button
+              type="button"
+              className={`nav-icon-btn ${wicketAlerts ? 'is-active' : ''}`}
+              onClick={toggleWicketAlerts}
+              aria-pressed={wicketAlerts}
+              aria-label="Toggle wicket alerts"
+              title="Enable wicket notifications"
+            >
+              <i className={`bi ${wicketAlerts ? 'bi-bell-fill' : 'bi-bell'}`}></i>
+              <span className="d-none d-md-inline">
+                {wicketAlerts ? 'Alerts On' : 'Wickets'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="nav-icon-btn"
+              onClick={toggleTheme}
+              aria-label="Toggle theme"
+            >
+              <i className={`bi ${theme === 'light' ? 'bi-moon-stars' : 'bi-sun'}`}></i>
+              <span className="d-none d-sm-inline">
+                {theme === 'light' ? 'Dark' : 'Light'}
+              </span>
+            </button>
+          </div>
+        </header>
+      </div>
 
       <main className="main-container">
+
+        {(isOffline || usingCachedScorecard) && (
+          <div className="alert alert-warning d-flex align-items-center justify-content-between mb-3" role="status">
+            <span>
+              <i className="bi bi-wifi-off me-2"></i>
+              Offline mode — showing your last saved scorecard.
+            </span>
+          </div>
+        )}
+
+        {wicketToast && (
+          <div className="alert alert-danger d-flex align-items-center justify-content-between mb-3" role="status">
+            <span>
+              <i className="bi bi-lightning-charge-fill me-2"></i>
+              {wicketToast}
+            </span>
+            <button
+              type="button"
+              className="btn-close"
+              aria-label="Dismiss wicket alert"
+              onClick={() => setWicketToast('')}
+            ></button>
+          </div>
+        )}
 
         <section className="page-heading">
           <div className="live-indicator">
             <span className="live-dot"></span>
             {isCompleted ? 'CRICKET MATCH CENTRE' : 'LIVE CRICKET CENTRE'}
           </div>
-          <h1>Every Ball. Every Moment.</h1>
-          <p>Follow the action, track the score and experience cricket live.</p>
+          <h1>
+            Every Ball. Every <span className="gradient-text">Moment.</span>
+          </h1>
+          <p>Follow the action, track the live WebSocket feed, predict overs, and ask the AI match analyst.</p>
         </section>
 
-        <section className="guest-section">
-          {!guest ? (
-            <div className="guest-welcome">
-              <div>
-                <h3>Join the Krikbuzz Community</h3>
-                <p>
-                  Choose your cricket fan username and participate
-                  in predictions, chat and leaderboards.
-                </p>
-              </div>
-
-              <form className="guest-form" onSubmit={handleGuestRegister}>
-                <input
-                  type="text"
-                  className="guest-input"
-                  placeholder="Enter username"
-                  value={username}
-                  onChange={(event) => setUsername(event.target.value)}
-                  minLength={3}
-                  maxLength={20}
-                  required
-                  aria-label="Guest username"
-                />
-                <button
-                  type="submit"
-                  className="guest-button"
-                  disabled={guestLoading}
-                >
-                  {guestLoading ? 'Joining...' : 'Join Match Centre'}
-                </button>
-              </form>
-
-              {guestError && (
-                <div className="guest-error w-100" role="alert">
-                  {guestError}
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="guest-welcome">
-              <div>
-                <h3>Welcome to Krikbuzz, {guest.username}!</h3>
-                <p>
-                  You're now part of the cricket community.
-                  Get ready to predict and compete!
-                </p>
-              </div>
-              <span className="badge text-bg-success">
-                <i className="bi bi-check-circle me-1"></i>
-                Guest joined
-              </span>
-            </div>
-          )}
-        </section>
+        <AuthPanel
+          auth={auth}
+          onAuthSuccess={(data) => setAuth(data)}
+          onLogout={handleLogout}
+          matchSlug={matchSlug}
+          onSimulated={refreshMatchState}
+        />
 
         <section id="live" className="match-card">
           <div className="match-card-header">
@@ -775,9 +946,9 @@ function App() {
                   <i className="bi bi-speedometer2 me-2"></i>
                   Run Rate: {score ? Number(score.runRate).toFixed(2) : '—'}
                 </span>
-                <span>
-                  <i className="bi bi-activity me-2"></i>
-                  {isCompleted ? 'MATCH ENDED' : connectionStatus}
+                <span className={`connection-pill ${connectionClass}`} role="status">
+                  <i className="bi bi-activity"></i>
+                  WS: {connectionStatus}
                 </span>
               </div>
 
@@ -803,6 +974,18 @@ function App() {
                   </p>
                 </div>
               )}
+
+              {score?.inningsSummary && (
+                <div className="p-3 border-top prediction-target-box" aria-live="polite">
+                  <div className="fw-bold mb-1">
+                    <i className="bi bi-stars text-warning me-2"></i>
+                    AI Innings Highlights
+                  </div>
+                  <div style={{ whiteSpace: 'pre-line', fontSize: '13px' }}>
+                    {score.inningsSummary}
+                  </div>
+                </div>
+              )}
             </>
           )}
         </section>
@@ -815,10 +998,10 @@ function App() {
             </span>
           </div>
 
-          <div className="commentary-card">
+          <div className="commentary-card" aria-live="polite">
             {deliveries.length === 0 ? (
               <div className="text-center py-4 text-secondary">
-                No deliveries available.
+                No deliveries available yet.
               </div>
             ) : (
               deliveries.map((ball) => (
@@ -846,7 +1029,7 @@ function App() {
             <span className="section-label">{chatMessages.length} messages</span>
           </div>
 
-          <div className="commentary-card p-3 p-md-4">
+          <div className="commentary-card card-chat p-3 p-md-4">
             <div className="d-flex justify-content-between align-items-center mb-3">
               <div>
                 <h5 className="mb-1">Cricket Community</h5>
@@ -861,16 +1044,9 @@ function App() {
             </div>
 
             <div
-              className="chat-messages"
+              ref={chatBoxRef}
+              className="chat-messages-box"
               aria-live="polite"
-              style={{
-                height: '320px',
-                overflowY: 'auto',
-                border: '1px solid var(--accent-border, #dee2e6)',
-                borderRadius: '12px',
-                padding: '14px',
-                marginBottom: '16px'
-              }}
             >
               {chatMessages.length === 0 ? (
                 <div className="text-center text-secondary py-5">
@@ -885,12 +1061,12 @@ function App() {
                     <div className="d-flex justify-content-between align-items-center gap-2">
                       <strong
                         className={
-                          guest?.username === chat.username ? 'text-warning' : ''
+                          currentUserName === chat.username ? 'text-warning' : ''
                         }
                       >
                         <i className="bi bi-person-circle me-2"></i>
                         {chat.username}
-                        {guest?.username === chat.username && (
+                        {currentUserName === chat.username && (
                           <small className="ms-2">(You)</small>
                         )}
                       </strong>
@@ -904,10 +1080,10 @@ function App() {
               )}
             </div>
 
-            {!guest ? (
+            {!auth?.token ? (
               <div className="alert alert-info mb-0">
                 <i className="bi bi-info-circle me-2"></i>
-                Join the Krikbuzz community to send chat messages.
+                Sign in or create a fan account above to send chat messages.
               </div>
             ) : (
               <form onSubmit={handleChatSubmit}>
@@ -927,7 +1103,7 @@ function App() {
                   />
                   <button
                     type="submit"
-                    className="btn btn-warning fw-semibold"
+                    className="btn-primary-custom"
                     disabled={chatLoading || !chatInput.trim()}
                   >
                     {chatLoading ? (
@@ -956,11 +1132,11 @@ function App() {
           </div>
         </section>
 
-        {match?.slug && <AskMatch matchSlug={match.slug} />}
+        {matchSlug && <AskMatch matchSlug={matchSlug} />}
 
         <section className="row g-3 mt-3" id="predictions">
           <div className="col-md-6">
-            <div className="commentary-card p-4 h-100">
+            <div className="commentary-card card-predict p-4 h-100">
               <h5>
                 <i className="bi bi-graph-up me-2"></i>
                 Next Over Prediction
@@ -970,13 +1146,7 @@ function App() {
                 Predict how many runs will be scored in the upcoming over.
               </p>
 
-              <div
-                className="rounded-3 p-3 my-3"
-                style={{
-                  background: 'var(--accent-bg, #fff7ed)',
-                  border: '1px solid var(--accent-border, #fed7aa)'
-                }}
-              >
+              <div className="rounded-3 p-3 my-3 prediction-target-box">
                 <div className="section-label">Prediction target</div>
                 <h4 className="fw-bold mb-1">
                   Innings {predictionInnings} · Over {openOver + 1}
@@ -990,9 +1160,9 @@ function App() {
                 </div>
               </div>
 
-              {!guest ? (
+              {!auth?.token ? (
                 <div className="alert alert-info mt-3">
-                  Join the Krikbuzz community to submit a prediction.
+                  Sign in or create a fan account above to submit a prediction.
                 </div>
               ) : isCompleted ? (
                 <div className="alert alert-secondary mt-3">
@@ -1023,15 +1193,15 @@ function App() {
                       <button
                         key={bucket}
                         type="button"
-                        className={`btn ${
+                        className={
                           selectedBucket === bucket
-                            ? 'btn-warning'
-                            : 'btn-outline-secondary'
-                        }`}
+                            ? 'btn-primary-custom'
+                            : 'btn-outline-custom'
+                        }
                         onClick={() => {
                           setSelectedBucket(bucket);
-                          setPredictionError('');
-                          setPredictionSuccess('');
+                          setPredictionErrorState(null);
+                          setPredictionSuccessState(null);
                         }}
                         aria-pressed={selectedBucket === bucket}
                       >
@@ -1054,7 +1224,7 @@ function App() {
 
                   <button
                     type="submit"
-                    className="btn btn-warning w-100 mt-3 fw-semibold"
+                    className="btn-primary-custom w-100 mt-3"
                     disabled={predictionLoading || !selectedBucket}
                   >
                     {predictionLoading ? 'Submitting...' : 'Submit Over Prediction'}
@@ -1065,17 +1235,11 @@ function App() {
                   </p>
                 </form>
               )}
-
-              {predictionError && !guest && (
-                <div className="alert alert-danger mt-3">
-                  {predictionError}
-                </div>
-              )}
             </div>
           </div>
 
           <div className="col-md-6">
-            <div className="commentary-card p-4 h-100">
+            <div className="commentary-card card-predict p-4 h-100">
               <h5>
                 <i className="bi bi-people me-2"></i>
                 Community Predictions
@@ -1142,7 +1306,7 @@ function App() {
         </section>
 
         <section id="leaderboard" className="mt-3">
-          <div className="commentary-card p-4">
+          <div className="commentary-card card-leaderboard p-4">
             <div className="d-flex justify-content-between align-items-center flex-wrap gap-2">
               <h5 className="mb-0">
                 <i className="bi bi-trophy me-2"></i>
@@ -1173,7 +1337,7 @@ function App() {
               <div className="prediction-list">
                 {leaderboard.slice(0, 10).map((player) => (
                   <div
-                    key={player.rank}
+                    key={player.username}
                     className="d-flex justify-content-between align-items-center border-bottom py-3"
                   >
                     <div className="d-flex align-items-center gap-3">
@@ -1203,8 +1367,61 @@ function App() {
 
       </main>
 
-      <footer className="app-footer">
-        © 2026 Krikbuzz Live. Built for cricket fans.
+      <nav className="mobile-bottom-nav" aria-label="Mobile quick navigation">
+        <a href="#live"><i className="bi bi-trophy"></i><span>Match</span></a>
+        <a href="#commentary"><i className="bi bi-list-ul"></i><span>Balls</span></a>
+        <a href="#chat"><i className="bi bi-chat-dots"></i><span>Chat</span></a>
+        <a href="#ask-match"><i className="bi bi-stars"></i><span>Ask AI</span></a>
+        <a href="#predictions"><i className="bi bi-graph-up"></i><span>Predict</span></a>
+        <a href="#leaderboard"><i className="bi bi-award"></i><span>Ranks</span></a>
+      </nav>
+
+      <button
+        type="button"
+        className={`scroll-top-btn ${scrolled ? 'is-visible' : ''}`}
+        onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+        aria-label="Scroll to top"
+      >
+        <i className="bi bi-arrow-up"></i>
+      </button>
+
+      <footer className="site-footer">
+        <div className="footer-inner">
+          <div className="footer-grid">
+            <div>
+              <div className="footer-brand">
+                &lt;Krikbuzz <span>Live/&gt;</span>
+              </div>
+              <p className="footer-desc">
+                Real-time cricket match centre powered by WebSocket replay,
+                live over predictions, moderated fan chat, and grounded AI analytics.
+              </p>
+            </div>
+
+            <div>
+              <div className="footer-heading">Match Sections</div>
+              <div className="footer-links">
+                <a href="#live">Live Scoreboard</a>
+                <a href="#commentary">Ball-by-Ball</a>
+                <a href="#chat">Fan Chat</a>
+                <a href="#ask-match">Ask AI</a>
+                <a href="#predictions">Over Predictions</a>
+                <a href="#leaderboard">Leaderboard</a>
+              </div>
+            </div>
+
+            <div>
+              <div className="footer-heading">Live Telemetry</div>
+              <p className="footer-desc">
+                Status: {matchStatus} · Stream: {connectionStatus}
+              </p>
+            </div>
+          </div>
+
+          <div className="footer-bottom">
+            © 2026 Krikbuzz Live · Built with React, Spring Boot & Groq AI
+          </div>
+        </div>
       </footer>
 
     </div>

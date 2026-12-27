@@ -1,15 +1,19 @@
-
 package com.krikbuzz.backend.config;
 
 import java.util.List;
 
 import jakarta.servlet.DispatcherType;
+import jakarta.servlet.http.HttpServletResponse;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.core.userdetails.UserDetailsService;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 
@@ -29,12 +33,40 @@ public class SecurityConfig {
     }
 
     @Bean
+    public PasswordEncoder passwordEncoder() {
+        return new BCryptPasswordEncoder();
+    }
+
+    @Bean
+    public UserDetailsService userDetailsService() {
+        return username -> {
+            throw new UsernameNotFoundException("Bearer token authentication is used");
+        };
+    }
+
+    @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
 
         http.cors(cors -> {})
             .csrf(csrf -> csrf.disable())
             .sessionManagement(session ->
                 session.sessionCreationPolicy(SessionCreationPolicy.STATELESS)
+            )
+            .exceptionHandling(exceptions -> exceptions
+                .authenticationEntryPoint((request, response, authException) -> {
+                    response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                    response.setContentType("application/json");
+                    response.getWriter().write(
+                        "{\"error\":\"Authentication required\",\"message\":\"Authentication required\"}"
+                    );
+                })
+                .accessDeniedHandler((request, response, accessDeniedException) -> {
+                    response.setStatus(HttpServletResponse.SC_FORBIDDEN);
+                    response.setContentType("application/json");
+                    response.getWriter().write(
+                        "{\"error\":\"Forbidden: insufficient permissions\",\"message\":\"Forbidden: insufficient permissions\"}"
+                    );
+                })
             )
             .authorizeHttpRequests(auth -> auth
 
@@ -45,12 +77,23 @@ public class SecurityConfig {
 
                 .requestMatchers(
                     "/api/health",
-                    "/api/auth/**",
+                    "/api/auth/signup",
+                    "/api/auth/login",
                     "/api/guests/**",
                     "/error"
                 ).permitAll()
 
-                .requestMatchers(HttpMethod.GET, "/api/matches/**").permitAll()
+                .requestMatchers(HttpMethod.GET,
+                    "/api/matches/**",
+                    "/api/leaderboard",
+                    "/api/chat/match/*",
+                    "/api/predictions/match/*"
+                ).permitAll()
+
+                .requestMatchers(HttpMethod.POST,
+                    "/api/matches/*/ask",
+                    "/api/ask/**"
+                ).permitAll()
 
                 .requestMatchers(HttpMethod.POST, "/api/matches/*/simulate")
                     .hasRole("ADMIN")
@@ -60,17 +103,6 @@ public class SecurityConfig {
 
                 .requestMatchers(HttpMethod.DELETE, "/api/matches/**")
                     .hasRole("ADMIN")
-
-                .requestMatchers(
-                    "/api/predictions/**",
-                    "/api/leaderboard",
-                    "/api/chat/**",
-                    "/api/ask/**",
-                    "/api/matches/*/predictions",
-                    "/api/matches/*/leaderboard",
-                    "/api/matches/*/chat",
-                    "/api/matches/*/ask"
-                ).permitAll()
 
                 .requestMatchers(
                     "/ws",

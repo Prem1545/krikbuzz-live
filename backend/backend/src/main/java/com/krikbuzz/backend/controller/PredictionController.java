@@ -1,4 +1,3 @@
-
 package com.krikbuzz.backend.controller;
 
 import java.util.List;
@@ -7,6 +6,8 @@ import org.springframework.web.bind.annotation.*;
 
 import com.krikbuzz.backend.dto.PredictionRequest;
 import com.krikbuzz.backend.dto.PredictionResponse;
+import com.krikbuzz.backend.entity.User;
+import com.krikbuzz.backend.service.CurrentUserService;
 import com.krikbuzz.backend.service.PredictionService;
 
 @RestController
@@ -14,21 +15,25 @@ import com.krikbuzz.backend.service.PredictionService;
 public class PredictionController {
 
     private final PredictionService predictionService;
+    private final CurrentUserService currentUserService;
 
-    public PredictionController(PredictionService predictionService) {
+    public PredictionController(
+            PredictionService predictionService,
+            CurrentUserService currentUserService) {
         this.predictionService = predictionService;
+        this.currentUserService = currentUserService;
     }
 
     // Submit a match prediction
     @PostMapping
     public PredictionResponse createPrediction(
-            @RequestBody PredictionRequest request,
-            @RequestHeader("X-Guest-Token") String guestToken) {
+            @RequestBody PredictionRequest request) {
 
+        User user = currentUserService.requireCurrentUser();
         return predictionService.createPrediction(
                 request.getMatchId(),
                 request.getPredictedWinner(),
-                guestToken
+                user
         );
     }
 

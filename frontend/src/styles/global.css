@@ -1,32 +1,90 @@
-
 :root {
-  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-sans: "Outfit", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
 
-  --kb-orange: #F97316;
-  --kb-yellow: #EAB308;
-  --kb-cyan: #ECFEFF;
+  --primary: #f97316;
+  --primary-light: #fb923c;
+  --primary-dark: #ea6a0a;
+  --secondary: #eab308;
+  --secondary-light: #fbbf24;
 
-  --kb-bg: #F8FAFC;
-  --kb-surface: #FFFFFF;
-  --kb-card: #FFFFFF;
-  --kb-border: #E2E8F0;
+  --kb-orange: #f97316;
+  --kb-yellow: #ca8a04;
+  --kb-cyan: #0e7490;
 
-  --kb-text: #172033;
-  --kb-muted: #64748B;
+  --bg-primary: #ecfeff;
+  --bg-secondary: #ffffff;
+  --bg-tertiary: #e0f2fe;
+  --kb-bg: #ecfeff;
+  --kb-surface: #ffffff;
+  --kb-card: #f8fafc;
 
+  --text-primary: #1e293b;
+  --text-secondary: #64748b;
+  --text-muted: #64748b;
+  --kb-text: #1e293b;
+  --kb-muted: #64748b;
+
+  --border: #e2e8f0;
+  --kb-border: rgba(0, 0, 0, 0.12);
+  --border-color: rgba(226, 232, 240, 0.75);
+  --border-color-strong: rgba(0, 0, 0, 0.12);
+
+  --kb-accent-bg: rgba(249, 115, 22, 0.08);
+  --kb-accent-border: rgba(249, 115, 22, 0.35);
+
+  --gradient-primary: linear-gradient(135deg, var(--primary), var(--secondary));
+  --gradient-text: linear-gradient(135deg, var(--primary-dark), var(--secondary));
+  --kb-cta-gradient: linear-gradient(135deg, #f97316 0%, #fb923c 50%, #eab308 100%);
+  --kb-nav-glass: rgba(255, 255, 255, 0.88);
+  --kb-footer-bg: linear-gradient(135deg, #0f172a, #1e293b, #111827);
+
+  --bg-card-match: linear-gradient(135deg, #ffffff 0%, #f7fff9 55%, #ecfeff 100%);
+  --bg-card-auth: linear-gradient(135deg, #ffffff 0%, #fffdf5 100%);
+  --bg-card-commentary: linear-gradient(135deg, #ffffff 0%, #f6fff8 100%);
+  --bg-card-chat: linear-gradient(135deg, #ffffff 0%, #f7fffd 100%);
+  --bg-card-ai: linear-gradient(135deg, #ffffff 0%, #faf7ff 100%);
+  --bg-card-predict: linear-gradient(135deg, #ffffff 0%, #fffdf5 100%);
+  --bg-card-leaderboard: linear-gradient(135deg, #ffffff 0%, #f8fff8 55%, #edf8ef 100%);
+
+  --card-shadow: 0 2px 12px rgba(0, 0, 0, 0.03), 0 10px 30px rgba(0, 0, 0, 0.04);
+  --card-shadow-hover: 0 4px 15px rgba(0, 0, 0, 0.05), 0 15px 35px rgba(249, 115, 22, 0.14);
+  --kb-nav-shadow: 0 10px 30px rgba(0, 0, 0, 0.08);
+  --glow-color: rgba(249, 115, 22, 0.15);
+
+  --input-bg: #fff9f5;
+  --input-border: #ffe2d1;
+
+  --transition-fast: 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+  --transition-normal: 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+
+  font-family: var(--font-sans);
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
 
-* {
+*,
+*::before,
+*::after {
   margin: 0;
   padding: 0;
   box-sizing: border-box;
 }
 
-html,
+html {
+  width: 100%;
+  min-width: 320px;
+  min-height: 100%;
+  scroll-behavior: smooth;
+  scroll-padding-top: 96px;
+}
+
+section[id] {
+  scroll-margin-top: 96px;
+}
+
 body,
 #root {
   width: 100%;
@@ -36,15 +94,18 @@ body,
 
 body {
   min-height: 100vh;
-  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  background: var(--kb-bg);
-  color: var(--kb-text);
+  font-family: var(--font-sans);
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  line-height: 1.6;
+  overflow-x: hidden;
+  transition: background-color var(--transition-normal), color var(--transition-normal);
 }
 
 button,
 input,
 textarea {
-  font: inherit;
+  font-family: inherit;
 }
 
 button {
@@ -54,15 +115,97 @@ button {
 a {
   color: inherit;
   text-decoration: none;
+  transition: color var(--transition-fast);
 }
 
-/* Optional dark theme */
-[data-theme="dark"] {
-  --kb-bg: #0B1120;
-  --kb-surface: #111C2E;
-  --kb-card: #172438;
-  --kb-border: #26364B;
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
 
-  --kb-text: #F8FAFC;
-  --kb-muted: #94A3B8;
+.gradient-text {
+  background: var(--gradient-text);
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-primary);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* Dark theme matching portfolio palette */
+[data-theme="dark"] {
+  --kb-yellow: #eab308;
+  --kb-cyan: #22d3ee;
+
+  --bg-primary: #0f172a;
+  --bg-secondary: #1e293b;
+  --bg-tertiary: #334155;
+  --kb-bg: #0f172a;
+  --kb-surface: #1e293b;
+  --kb-card: #1e293b;
+
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --kb-text: #f8fafc;
+  --kb-muted: #cbd5e1;
+
+  --border: #475569;
+  --kb-border: rgba(255, 255, 255, 0.14);
+  --border-color: rgba(255, 255, 255, 0.08);
+  --border-color-strong: rgba(255, 255, 255, 0.16);
+
+  --kb-accent-bg: rgba(249, 115, 22, 0.14);
+  --kb-accent-border: rgba(249, 115, 22, 0.38);
+
+  --kb-nav-glass: rgba(15, 23, 42, 0.85);
+  --kb-footer-bg: linear-gradient(135deg, #020617, #0f172a, #020617);
+
+  --bg-card-match: linear-gradient(135deg, #1e293b 0%, #1c2b36 55%, #192638 100%);
+  --bg-card-auth: linear-gradient(135deg, #1e293b 0%, #202722 100%);
+  --bg-card-commentary: linear-gradient(135deg, #1e293b 0%, #1e2530 100%);
+  --bg-card-chat: linear-gradient(135deg, #1e293b 0%, #162032 100%);
+  --bg-card-ai: linear-gradient(135deg, #1e293b 0%, #221f2d 100%);
+  --bg-card-predict: linear-gradient(135deg, #1e293b 0%, #1f2d2a 100%);
+  --bg-card-leaderboard: linear-gradient(135deg, #1e293b 0%, #1f2d2a 55%, #1c2925 100%);
+
+  --card-shadow: 0 2px 12px rgba(0, 0, 0, 0.22), 0 10px 30px rgba(0, 0, 0, 0.32);
+  --card-shadow-hover: 0 4px 15px rgba(0, 0, 0, 0.32), 0 15px 35px rgba(249, 115, 22, 0.24);
+  --kb-nav-shadow: 0 10px 30px rgba(0, 0, 0, 0.36);
+  --glow-color: rgba(249, 115, 22, 0.3);
+
+  --input-bg: #0f172a;
+  --input-border: rgba(255, 255, 255, 0.16);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
 }
