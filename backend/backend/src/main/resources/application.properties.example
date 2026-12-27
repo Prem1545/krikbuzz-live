@@ -1,13 +1,17 @@
+
 spring.application.name=krikbuzz-live
 
-spring.datasource.url=${DB_URL:jdbc:mysql://localhost:3306/krikbuzz_db}
-spring.datasource.username=${DB_USERNAME:root}
-spring.datasource.password=${DB_PASSWORD}
+# Database configuration
+spring.datasource.url=${DB_URL:jdbc:postgresql://localhost:5432/krikbuzz_db}
+spring.datasource.username=${DB_USERNAME:postgres}
+spring.datasource.password=${DB_PASSWORD:}
 
+# JPA configuration
 spring.jpa.hibernate.ddl-auto=update
 spring.jpa.show-sql=false
-spring.jpa.properties.hibernate.dialect=org.hibernate.dialect.MySQLDialect
 
-server.port=8080
+# Server configuration (Render provides PORT)
+server.port=${PORT:8080}
 
+# AI configuration
 # Configure GROQ_API_KEY as an environment variable
