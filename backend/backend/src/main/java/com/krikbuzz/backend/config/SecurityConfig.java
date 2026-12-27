@@ -40,6 +40,9 @@ public class SecurityConfig {
 
                 .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
 
+                // Allow browser CORS preflight requests
+                .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+
                 .requestMatchers(
                     "/api/health",
                     "/api/auth/**",
@@ -92,15 +95,19 @@ public class SecurityConfig {
 
         CorsConfiguration configuration = new CorsConfiguration();
 
-        configuration.setAllowedOrigins(
-            List.of("http://localhost:5173", "http://localhost:4173")
-        );
+        configuration.setAllowedOrigins(List.of(
+            "http://localhost:5173",
+            "http://localhost:4173",
+            "https://krikbuzz-live-three-ashen-12.vercel.app"
+        ));
 
-        configuration.setAllowedMethods(
-            List.of("GET", "POST", "PUT", "DELETE", "OPTIONS")
-        );
+        configuration.setAllowedMethods(List.of(
+            "GET", "POST", "PUT", "DELETE", "OPTIONS"
+        ));
 
         configuration.setAllowedHeaders(List.of("*"));
+        configuration.setAllowCredentials(true);
+        configuration.setMaxAge(3600L);
 
         UrlBasedCorsConfigurationSource source =
             new UrlBasedCorsConfigurationSource();
