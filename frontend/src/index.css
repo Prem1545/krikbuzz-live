@@ -1,0 +1,61 @@
+
+:root {
+  font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+
+  --kb-orange: #F97316;
+  --kb-yellow: #EAB308;
+  --kb-cyan: #ECFEFF;
+
+  --kb-bg: #0B1120;
+  --kb-surface: #111C2E;
+  --kb-card: #172438;
+  --kb-border: #26364B;
+
+  --kb-text: #F8FAFC;
+  --kb-muted: #94A3B8;
+
+  color: var(--kb-text);
+  background: var(--kb-bg);
+
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  min-width: 320px;
+  min-height: 100%;
+  background: var(--kb-bg);
+}
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100vh;
+  background: var(--kb-bg);
+}
+
+button,
+input,
+textarea {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+#root {
+  min-height: 100vh;
+  width: 100%;
+}
